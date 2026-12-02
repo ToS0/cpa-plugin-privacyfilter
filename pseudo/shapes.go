@@ -65,6 +65,49 @@ func ShapedSpans(text string, escaped bool) [][2]int {
 	return out
 }
 
+// ShapedTail returns the length of the end of text that may still become a
+// shaped token once more text follows: the beginning of one, "d-01", or a
+// complete one that ends with the text, because the next byte may glue it
+// to a word. It is 0 when the end of text is decided. The stream keeps that
+// much of what it delivered, so that a token a fragment boundary cut in two
+// is counted when its second half arrives.
+func ShapedTail(text string, escaped bool) int {
+	longest := len(PrefixSecret) + HexSecret
+	if n := 2 + HexShort; n > longest {
+		longest = n
+	}
+	start := len(text) - longest
+	if start < 0 {
+		start = 0
+	}
+	for i := start; i < len(text); i++ {
+		if shapedBoundary(text, i, escaped) && shapedPrefix(text[i:]) {
+			return len(text) - i
+		}
+	}
+	return 0
+}
+
+// shapedPrefix reports whether s is a shaped token or the beginning of one.
+func shapedPrefix(s string) bool {
+	if s == "" {
+		return false
+	}
+	if strings.IndexByte("hdfu", s[0]) >= 0 {
+		if len(s) == 1 {
+			return true
+		}
+		if s[1] != '-' || len(s)-2 > HexShort {
+			return false
+		}
+		return len(s) == 2 || isLowerHex(s[2:])
+	}
+	if len(s) <= len(PrefixSecret) {
+		return strings.HasPrefix(PrefixSecret, s)
+	}
+	return strings.HasPrefix(s, PrefixSecret) && len(s)-len(PrefixSecret) <= HexSecret && isLowerHex(s[len(PrefixSecret):])
+}
+
 // shapedBoundary reports whether a token may begin at text[i]: nothing in
 // front, or a character that does not continue a word.
 func shapedBoundary(text string, i int, escaped bool) bool {

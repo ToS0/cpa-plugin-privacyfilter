@@ -46,3 +46,43 @@ func TestShapedSpans_EscapedReadsEscapes(t *testing.T) {
 		t.Fatalf("ShapedTokens = %v", got)
 	}
 }
+
+// ShapedTail is the end of a text that more text may still turn into a
+// token: the beginning of one, or a complete one the next byte could glue
+// to a word. Everything else is decided.
+func TestShapedTail(t *testing.T) {
+	tok := "d-" + strings.Repeat("ab", 6)
+	secret := pseudo.PrefixSecret + strings.Repeat("0", pseudo.HexSecret)
+	bs := `\`
+	cases := []struct {
+		text    string
+		escaped bool
+		want    int
+	}{
+		{"", false, 0},
+		{"abc ", false, 0},
+		{"abc d", false, 1},
+		{"and", false, 0},
+		{"abc d-", false, 2},
+		{"abc d-01", false, 4},
+		{"abc d-0g", false, 0},
+		{"abc d_", false, 0},
+		{"abc " + tok, false, len(tok)},
+		{"abc " + tok + " ", false, 0},
+		{"abc " + tok + "0", false, 0},
+		{"abc x" + tok[:5], false, 0},
+		{"abc P", false, 1},
+		{"abc " + secret[:5], false, 5},
+		{"abc " + secret, false, len(secret)},
+		{"abc " + secret + "/", false, 0},
+		{tok[:3], false, 3},
+		{"a" + bs + "n" + tok[:4], true, 4},
+		{"a" + bs + "n" + tok[:4], false, 0},
+		{"a" + bs + bs + "n" + tok[:4], true, 0},
+	}
+	for _, c := range cases {
+		if got := pseudo.ShapedTail(c.text, c.escaped); got != c.want {
+			t.Errorf("ShapedTail(%q, %v) = %d, want %d", c.text, c.escaped, got, c.want)
+		}
+	}
+}

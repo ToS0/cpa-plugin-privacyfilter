@@ -22,7 +22,6 @@ func TestStream_ToolInputRestoresAndCountsAtLineStart(t *testing.T) {
 	whole := `{"file_path":"/tmp/x.txt","content":"` + host + bs + "n" + host + bs + "n" + bs + "t" + host + ":" +
 		bs + "n" + stray + bs + "n" + `"}`
 	want := strings.ReplaceAll(whole, host, "athene.lan")
-	at := strings.Index(whole, stray)
 
 	for _, cut := range runeSplits(whole) {
 		r := newStreamRun(t, p, "req-line-start")
@@ -40,12 +39,8 @@ func TestStream_ToolInputRestoresAndCountsAtLineStart(t *testing.T) {
 		if st == nil {
 			t.Fatal("no stream state")
 		}
-		if cut >= at-1 && cut < at+len(stray) {
-			// The fragment boundary cut the token or the escape in front of
-			// it, and the count reads one fragment at a time; see
-			// TestStream_CountsUnknownShapes.
-			continue
-		}
+		// Wherever the cut falls, inside the token or inside the escape in
+		// front of it: the count reads across the fragments.
 		if st.unknown[stray] != 1 || len(st.unknown) != 1 {
 			t.Fatalf("cut at %d: unknown = %v, want %s once", cut, st.unknown, stray)
 		}

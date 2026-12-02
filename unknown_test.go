@@ -35,10 +35,13 @@ func TestRestoreResponseBody_CountsUnknownShapes(t *testing.T) {
 	}
 }
 
-// The stream counts on the text it delivers, fragment by fragment. A token
-// cut by a fragment boundary is missed: that is the floor the comment on
-// streamState.unknown states, and the test pins it so a change is noticed.
-// The tokens leave the stream at completion, for the audit log.
+// The stream counts on the text it delivers, across the fragments: a token
+// cut by a fragment boundary is counted when its second half arrives, see
+// streamState.countBlock. Until December 2026 the count read one fragment at
+// a time and such a token was missed, which this test pinned as a floor;
+// the inputs of tools, where the tokens that reach the disk stand, were the
+// part of the count the floor cost most. The tokens leave the stream at
+// completion, for the audit log.
 func TestStream_CountsUnknownShapes(t *testing.T) {
 	p, table := pseudonymizedPlugin(t, "req-stream-unknown")
 	host := table.Lookup(detect.KindHost, "athene.lan")
@@ -59,10 +62,10 @@ func TestStream_CountsUnknownShapes(t *testing.T) {
 	if st == nil {
 		t.Fatal("no stream state")
 	}
-	if st.unknown[stray] != 2 {
-		t.Fatalf("unknown = %v, want %s twice: the cut token is the one missed", st.unknown, stray)
+	if st.unknown[stray] != 3 || len(st.unknown) != 1 {
+		t.Fatalf("unknown = %v, want %s three times, the cut one included", st.unknown, stray)
 	}
-	if unknown := p.streams.finish("req-stream-unknown", true); unknown[stray] != 2 {
+	if unknown := p.streams.finish("req-stream-unknown", true); unknown[stray] != 3 {
 		t.Fatalf("finish returned %v", unknown)
 	}
 }

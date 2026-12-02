@@ -32,6 +32,12 @@ type blockHold struct {
 	// where names the block for the count of unknown tokens by place:
 	// "text", or "tool:" and the name of the tool whose input it is.
 	where string
+	// seen is the end of the text delivered so far that the count of
+	// unknown tokens still needs: what may yet become a token, and a few
+	// bytes in front of it for the boundary rule. skip is where in seen the
+	// part begins that has not been counted. See countBlock.
+	seen string
+	skip int
 }
 
 // text returns the held text of the block.
@@ -51,8 +57,8 @@ type streamState struct {
 	flushed  int
 	// unknown counts, by token, what the delivered text still carries in
 	// the plugin's own shape after the restore; see pseudo.ShapedTokens. A
-	// token cut in two by a fragment boundary is not seen, so the count is
-	// a floor.
+	// token cut in two by a fragment boundary is counted when its second
+	// half is delivered, see countBlock.
 	unknown map[string]int
 	// unknownAt counts the same occurrences by place: "text", "tool:<name>"
 	// for the input of a tool, "event" for an event that arrived whole.
@@ -165,6 +171,37 @@ func (st *streamState) count(text string, escaped bool, where string) {
 	for _, s := range pseudo.ShapedSpans(text, escaped) {
 		st.note(text[s[0]:s[1]], where)
 	}
+}
+
+// shapedContext is how much delivered text the count keeps in front of what
+// it has not counted yet: as far back as the boundary rule reads, which is
+// over a "\uXXXX" escape of a tool input.
+const shapedContext = 8
+
+// countBlock counts the unknown tokens of text, the next piece a block
+// delivers, across the pieces: a fragment boundary cuts where it likes, and
+// a token whose halves arrive in two pieces is in neither. The block keeps
+// the end of what it delivered as long as that end may still become a
+// token, the beginning of one or a complete one the next byte could glue to
+// a word, and counts it with the piece that decides it; final says the
+// block has ended and nothing follows. Only the count reads the kept text:
+// what the client receives is not touched and not delayed.
+func (st *streamState) countBlock(h *blockHold, text string, final bool) {
+	combined := h.seen + text
+	cut := len(combined)
+	if !final {
+		cut -= pseudo.ShapedTail(combined, h.escaped)
+	}
+	for _, s := range pseudo.ShapedSpans(combined, h.escaped) {
+		if s[0] >= h.skip && s[0] < cut {
+			st.note(combined[s[0]:s[1]], h.where)
+		}
+	}
+	from := cut - shapedContext
+	if from < 0 {
+		from = 0
+	}
+	h.seen, h.skip = combined[from:], cut-from
 }
 
 // note counts one occurrence of an unknown token at a place.
@@ -451,7 +488,7 @@ func (st *streamState) event(ev payload.Event) (raw []byte, keep bool, err error
 		// harmless but pointless; the event is dropped instead.
 		return nil, false, nil
 	}
-	st.count(restored, field.Escaped, hold.where)
+	st.countBlock(hold, restored, false)
 	if changed {
 		st.restored++
 	}
@@ -512,10 +549,12 @@ func (st *streamState) flushBefore(raw []byte, index int) []byte {
 		hold := st.holds[i]
 		delete(st.holds, i)
 		restored, changed := hold.tail.Flush(hold.escaped)
+		// The block has ended: what the count still kept is decided now,
+		// whether or not the holdback had anything left.
+		st.countBlock(hold, restored, true)
 		if restored == "" {
 			continue
 		}
-		st.count(restored, hold.escaped, hold.where)
 		if changed {
 			st.restored++
 		}
