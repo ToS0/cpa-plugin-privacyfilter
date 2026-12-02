@@ -353,6 +353,9 @@ type forwardResult struct {
 	// kept counts, per kind, the detected values left standing because
 	// the model wrote them first; see authorship.
 	kept map[detect.Kind]int
+	// places counts the replacements by where in the body they happened,
+	// see forwardPlace.
+	places map[string]int
 }
 
 // pseudonymizeRequest is the forward pass of ModePseudonymize: identify the
@@ -401,6 +404,7 @@ func (p *privacyFilterPlugin) pseudonymizeRequest(req pluginapi.RequestIntercept
 		"req":            requestLabel(req.RequestID),
 		"caller_scoped":  res.session.Caller != "",
 		"replacements":   formatCounts(res.counts),
+		"replaced_at":    formatPlaces(res.places),
 		"kept":           formatCounts(res.kept),
 		"distinct":       len(res.added),
 		"body_bytes":     len(body),
@@ -453,6 +457,7 @@ func (p *privacyFilterPlugin) pseudonymizeAgain(req pluginapi.RequestInterceptRe
 		"session":        tableLabel(res.table),
 		"req":            requestLabel(req.RequestID),
 		"replacements":   formatCounts(res.counts),
+		"replaced_at":    formatPlaces(res.places),
 		"kept":           formatCounts(res.kept),
 		"distinct":       len(res.added),
 		"body_bytes":     len(body),
@@ -530,9 +535,12 @@ func (p *privacyFilterPlugin) forward(session pseudo.Session, key string, table 
 	det.Inert = table.PseudonymSpans
 	counts := make(map[detect.Kind]int)
 	kept := make(map[detect.Kind]int)
+	places := make(map[string]int)
 	res.table = table
 	res.counts = counts
 	res.kept = kept
+	res.places = places
+	roles := payload.Roles(body)
 
 	opts := payload.WalkOptions{
 		MaxBodyBytes: p.cfg.Limits.MaxBodyBytes,
@@ -542,7 +550,7 @@ func (p *privacyFilterPlugin) forward(session pseudo.Session, key string, table 
 	// of the conversation, which values the model wrote before anybody
 	// else did; the rewriting pass below uses its matches and leaves those
 	// values standing. See authorship.
-	auth := newAuthorship(gen, p.store.Memory(key), table, p.terms, p.networks, payload.Roles(body))
+	auth := newAuthorship(gen, p.store.Memory(key), table, p.terms, p.networks, roles)
 	if _, _, errRead := payload.Walk(body, opts, func(path payload.Path, text string) (string, bool) {
 		auth.observe(det, path, text)
 		return text, false
@@ -551,7 +559,7 @@ func (p *privacyFilterPlugin) forward(session pseudo.Session, key string, table 
 	}
 	auth.decide()
 
-	out, changed, errWalk := payload.Walk(body, opts, func(_ payload.Path, text string) (string, bool) {
+	out, changed, errWalk := payload.Walk(body, opts, func(path payload.Path, text string) (string, bool) {
 		matches := auth.matches(det, text)
 		if len(matches) == 0 {
 			return text, false
@@ -587,6 +595,7 @@ func (p *privacyFilterPlugin) forward(session pseudo.Session, key string, table 
 		if replaced == 0 {
 			return text, false
 		}
+		places[forwardPlace(path, roles)] += replaced
 		b.WriteString(text[prev:])
 		return b.String(), true
 	})

@@ -13,6 +13,7 @@ import (
 
 	"github.com/rheodev/cpa-plugin-privacyfilter/detect"
 	"github.com/rheodev/cpa-plugin-privacyfilter/mapping"
+	"github.com/rheodev/cpa-plugin-privacyfilter/payload"
 	"github.com/rheodev/cpa-plugin-privacyfilter/pseudo"
 	log "github.com/sirupsen/logrus"
 )
@@ -247,8 +248,46 @@ func (d unknownDetail) add(fields log.Fields) {
 	}
 }
 
-// formatPlaces renders the count of unknown tokens by place, "text=1
-// tool:Bash=2", in a stable order.
+// forwardPlace names where in a request body a replacement happened, for the
+// field replaced_at of the forward lines: "system" and "tools" for the two
+// parts every turn repeats, and for a message the role of its author,
+// "user" or "assistant", with ".last" for the newest message and ".first"
+// for the one the conversation opens with. Everything else is "other". The
+// name is built from the path alone, protocol keys and positions, never
+// from a value. The line of the second pass says with it where the text
+// stood that came in between the two hooks.
+func forwardPlace(path payload.Path, roles []string) string {
+	if len(path) == 0 {
+		return "other"
+	}
+	switch path[0] {
+	case "system", "tools":
+		return path[0]
+	case "messages":
+		if len(path) < 2 {
+			return "message"
+		}
+		i, err := strconv.Atoi(path[1])
+		if err != nil || i < 0 || i >= len(roles) {
+			return "message"
+		}
+		role := roles[i]
+		if role != "user" && role != "assistant" {
+			role = "message"
+		}
+		switch i {
+		case len(roles) - 1:
+			return role + ".last"
+		case 0:
+			return role + ".first"
+		}
+		return role
+	}
+	return "other"
+}
+
+// formatPlaces renders a count by place, "text=1 tool:Bash=2", in a stable
+// order.
 func formatPlaces(places map[string]int) string {
 	keys := make([]string, 0, len(places))
 	for k := range places {

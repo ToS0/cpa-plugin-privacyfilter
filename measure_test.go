@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/rheodev/cpa-plugin-privacyfilter/detect"
 	"github.com/rheodev/cpa-plugin-privacyfilter/mapping"
+	"github.com/rheodev/cpa-plugin-privacyfilter/payload"
 	"github.com/rheodev/cpa-plugin-privacyfilter/pseudo"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
 	"github.com/sirupsen/logrus"
@@ -186,6 +188,76 @@ func TestLogLines_CarryLabelsPlacesAndWhatIsKnown(t *testing.T) {
 	}
 	if _, ok := back.Data["unknown_from"]; ok {
 		t.Errorf("unknown_from = %v, want none", back.Data["unknown_from"])
+	}
+}
+
+// The place of a replacement is built from the path: the top-level key, and
+// for a message its role and whether it opens or ends the conversation.
+func TestForwardPlace(t *testing.T) {
+	roles := []string{"user", "assistant", "user", "", "user"}
+	cases := []struct {
+		path payload.Path
+		want string
+	}{
+		{payload.Path{"system", "0", "text"}, "system"},
+		{payload.Path{"system"}, "system"},
+		{payload.Path{"tools", "3", "description"}, "tools"},
+		{payload.Path{"messages", "0", "content"}, "user.first"},
+		{payload.Path{"messages", "1", "content", "0", "input", "command"}, "assistant"},
+		{payload.Path{"messages", "2", "content", "0", "content"}, "user"},
+		{payload.Path{"messages", "3", "content"}, "message"},
+		{payload.Path{"messages", "4", "content", "1", "text"}, "user.last"},
+		{payload.Path{"messages", "9", "content"}, "message"},
+		{payload.Path{"messages", "x"}, "message"},
+		{payload.Path{"messages"}, "message"},
+		{payload.Path{"metadata", "user_id"}, "other"},
+		{nil, "other"},
+	}
+	for _, c := range cases {
+		if got := forwardPlace(c.path, roles); got != c.want {
+			t.Errorf("forwardPlace(%v) = %q, want %q", c.path, got, c.want)
+		}
+	}
+	if got := forwardPlace(payload.Path{"messages", "0", "content"}, []string{"user"}); got != "user.last" {
+		t.Errorf("the only message: %q", got)
+	}
+}
+
+// The line of the way out says where its replacements stood, and the places
+// add up to the replacements.
+func TestForwardLine_SaysWhereItReplaced(t *testing.T) {
+	hook := logtest.NewGlobal()
+	defer logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks))
+	pseudonymizedPlugin(t, "req-places")
+
+	out := entry(t, hook, "privacyfilter: request pseudonymized")
+	at, _ := out.Data["replaced_at"].(string)
+	kinds, _ := out.Data["replacements"].(string)
+	sum := func(s string) int {
+		total := 0
+		for _, part := range strings.Fields(s) {
+			_, n, ok := strings.Cut(part, "=")
+			if !ok {
+				t.Fatalf("field part %q", part)
+			}
+			v, err := strconv.Atoi(n)
+			if err != nil {
+				t.Fatalf("field part %q", part)
+			}
+			total += v
+		}
+		return total
+	}
+	if at == "" || sum(at) == 0 || sum(at) != sum(kinds) {
+		t.Fatalf("replaced_at = %q adds up to %d, replacements = %q to %d", at, sum(at), kinds, sum(kinds))
+	}
+	for _, part := range strings.Fields(at) {
+		name, _, _ := strings.Cut(part, "=")
+		switch strings.TrimSuffix(strings.TrimSuffix(name, ".last"), ".first") {
+		case "system", "tools", "user", "assistant", "message", "other":
+		default:
+			t.Errorf("place %q", name)
+		}
 	}
 }
 
