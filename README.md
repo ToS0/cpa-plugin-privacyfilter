@@ -444,11 +444,13 @@ Beyond that the restorer guarantees: it never recognises, only looks up, so a to
 The plugin writes one line for a request on the way out and one on the way back, at info level, into the log of the host. No field of them carries a value: a conversation, a request and a token appear as the first digits of a hash.
 
 ```text
-privacyfilter: request pseudonymized  session=<8 hex> req=<8 hex> session_source=header caller_scoped=true replacements="host=3 path_segment=5" distinct=<n> kept=<…> body_bytes=<n> out_bytes=<n>
+privacyfilter: request pseudonymized  session=<8 hex> req=<8 hex> session_source=header caller_scoped=true replacements="host=3 path_segment=5" replaced_at="system=2 user.last=6" distinct=<n> kept=<…> body_bytes=<n> out_bytes=<n>
 privacyfilter: stream restored        session=<8 hex> req=<8 hex> restored=<n> flushed=<n> unknown=<n> unknown_hits=<n> glued_left=<n> glued_right=<n>
 ```
 
 `session` is the first eight hex digits of the SHA-256 over the session identifier the client sent, `req` the same over the request id of the host. Claude Code names the transcript file of a session after that identifier, so `printf %s <session id> | sha256sum | cut -c1-8` gives the label under which the lines of a transcript stand, and the line of the way out and the line of the way back of one request share `req`. For a client that sends no identifier the label comes from the hash over the head of the conversation.
+
+`replaced_at` counts the replacements of the request by where they stood: `system`, `tools`, and for a message the role of its author, `user` or `assistant`, with `.last` for the newest message and `.first` for the one the conversation opens with; anything else is `other`. In the line `request pseudonymized after auth` it says where the text stood that came in between the two hooks.
 
 `unknown` is the number of different tokens in the plugin's own shape that the response carried without a table row, `unknown_hits` the number of their occurrences. When there are any, the line sorts them by what the plugin knows, each token once:
 

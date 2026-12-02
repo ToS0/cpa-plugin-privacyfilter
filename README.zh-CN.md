@@ -444,11 +444,13 @@ BUILD_TAGS=betterleaks make build
 插件为每个请求在去程写一行、在回程写一行，级别为 info，写入宿主的日志。这些行的任何字段都不携带值：会话、请求和词元都以哈希的前几位出现。
 
 ```text
-privacyfilter: request pseudonymized  session=<8 hex> req=<8 hex> session_source=header caller_scoped=true replacements="host=3 path_segment=5" distinct=<n> kept=<…> body_bytes=<n> out_bytes=<n>
+privacyfilter: request pseudonymized  session=<8 hex> req=<8 hex> session_source=header caller_scoped=true replacements="host=3 path_segment=5" replaced_at="system=2 user.last=6" distinct=<n> kept=<…> body_bytes=<n> out_bytes=<n>
 privacyfilter: stream restored        session=<8 hex> req=<8 hex> restored=<n> flushed=<n> unknown=<n> unknown_hits=<n> glued_left=<n> glued_right=<n>
 ```
 
 `session` 是对客户端发来的会话标识做 SHA-256 后的前八位十六进制，`req` 是对宿主的请求标识做同样计算的结果。Claude Code 用这个标识给会话的转录文件命名，所以 `printf %s <session id> | sha256sum | cut -c1-8` 给出的就是该转录的各行所带的标签，同一个请求的去程行和回程行共用 `req`。客户端不发送标识时，标签取自对会话开头所做的哈希。
+
+`replaced_at` 按位置统计本次请求的替换次数：`system`、`tools`，对消息则是其作者的角色 `user` 或 `assistant`，最新的一条消息带 `.last`，会话开头的那条带 `.first`；其余为 `other`。在 `request pseudonymized after auth` 这一行里，它说明两个钩子之间进来的文本位于何处。
 
 `unknown` 是响应携带的、具有插件自身形状却没有映射表行的不同词元的个数，`unknown_hits` 是它们出现的总次数。只要有这样的词元，这一行就按插件对它们的了解分类，每个词元计一次：
 
