@@ -111,6 +111,11 @@ type Table struct {
 	gluedLeft  atomic.Uint64
 	gluedRight atomic.Uint64
 
+	// label names the conversation in log lines, see SetLabel. issued is
+	// told every pseudonym the table hands out, see SetIssued.
+	label  string
+	issued func(pseudonym string)
+
 	// restorer is the one live handle over the table; see Restorer.
 	restorer restorer
 }
@@ -124,6 +129,32 @@ type Table struct {
 // gets, for a conversation with requests in parallel, the sum of them.
 func (t *Table) Glued() (left, right uint64) {
 	return t.gluedLeft.Load(), t.gluedRight.Load()
+}
+
+// SetLabel gives the table the short name its conversation carries in log
+// lines; Label returns it. The store does not read it.
+func (t *Table) SetLabel(label string) {
+	t.mu.Lock()
+	t.label = label
+	t.mu.Unlock()
+}
+
+// Label returns what SetLabel stored, "" for a table that was never named.
+func (t *Table) Label() string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.label
+}
+
+// SetIssued registers a function that is told every pseudonym the table
+// hands out from now on, once, when its row is added. It runs under the
+// table's lock and must not call back into the table. The plugin keeps the
+// answers to tell, on the way back, a token no table explains from one that
+// another conversation was given. A nil function clears it.
+func (t *Table) SetIssued(issued func(pseudonym string)) {
+	t.mu.Lock()
+	t.issued = issued
+	t.mu.Unlock()
 }
 
 // NewTable creates an empty table bound to a generator.
@@ -219,6 +250,9 @@ func (t *Table) Lookup(kind detect.Kind, value string) string {
 		t.maxLen = len(pseudonym)
 	}
 	t.version.Add(1)
+	if t.issued != nil {
+		t.issued(pseudonym)
+	}
 	return pseudonym
 }
 

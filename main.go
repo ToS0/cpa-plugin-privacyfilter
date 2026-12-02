@@ -38,12 +38,18 @@ const maxMappingTables = 1024
 type runtimeState struct {
 	store   *mapping.Store
 	streams *streams
+	// issued remembers which conversation was handed which pseudonym, for
+	// the log lines of the return path; see issuedLog in measure.go. It
+	// has to span the tables of all instances for the same reason the
+	// store does.
+	issued *issuedLog
 }
 
 func newRuntimeState() *runtimeState {
 	return &runtimeState{
 		store:   mapping.NewStore(mapping.StoreConfig{MaxTables: maxMappingTables}),
 		streams: newStreams(),
+		issued:  newIssuedLog(),
 	}
 }
 

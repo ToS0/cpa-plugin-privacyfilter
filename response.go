@@ -66,18 +66,31 @@ func (p *privacyFilterPlugin) InterceptResponse(ctx context.Context, req plugina
 		return resp, nil
 	}
 
+	leftBefore, rightBefore := table.Glued()
 	out, restored, unknown, err := restoreResponseBody(req.Body, table, p.deny)
 	if err != nil {
 		log.Warnf("privacyfilter: response not restored, passing it through: %v", err)
 		return resp, nil
 	}
+	left, right := table.Glued()
 	fields := log.Fields{
 		"source_format": req.SourceFormat,
+		"session":       tableLabel(table),
+		"req":           requestLabel(req.RequestID),
 		"restored":      restored,
 		"distinct":      table.Len(),
 		"body_bytes":    len(req.Body),
 		"unknown":       len(unknown),
 		"unknown_hits":  countHits(unknown),
+		"glued_left":    left - leftBefore,
+		"glued_right":   right - rightBefore,
+	}
+	if len(unknown) > 0 {
+		var issued *issuedLog
+		if p.rt != nil {
+			issued = p.rt.issued
+		}
+		describeUnknown(unknown, table, issued).add(fields)
 	}
 	p.audit.unknown(req.RequestID, unknown)
 	if restored > 0 {

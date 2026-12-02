@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -28,6 +29,9 @@ type blockHold struct {
 	tail      mapping.Tail
 	deltaType string
 	escaped   bool
+	// where names the block for the count of unknown tokens by place:
+	// "text", or "tool:" and the name of the tool whose input it is.
+	where string
 }
 
 // text returns the held text of the block.
@@ -50,6 +54,22 @@ type streamState struct {
 	// token cut in two by a fragment boundary is not seen, so the count is
 	// a floor.
 	unknown map[string]int
+	// unknownAt counts the same occurrences by place: "text", "tool:<name>"
+	// for the input of a tool, "event" for an event that arrived whole.
+	unknownAt map[string]int
+	// tools names the tool of every tool block by index, read from the
+	// block's start event.
+	tools map[int]string
+	// table is the conversation's table, for the label of the log line,
+	// the count of what the boundary rule left alone, and the question
+	// whether an unknown token is part of one of its rows. gluedLeft and
+	// gluedRight are the table's counts when the stream began. issued is
+	// the memory of the pseudonyms handed out, see issuedLog.
+	table                 *mapping.Table
+	gluedLeft, gluedRight uint64
+	issued                *issuedLog
+	// req is the label of the request in the log line.
+	req string
 	// missing is set when no table exists for the request, so the miss is
 	// logged once and every further chunk passes through quietly.
 	missing bool
@@ -105,8 +125,20 @@ func (s *streams) finish(requestID string, stream bool) map[string]int {
 		}
 	}
 	fields := log.Fields{
+		"session": tableLabel(st.table), "req": st.req,
 		"restored": st.restored, "flushed": st.flushed,
 		"unknown": len(st.unknown), "unknown_hits": countHits(st.unknown),
+	}
+	if st.table != nil {
+		// The table counts over its whole life; the difference is this
+		// stream's, together with whatever ran beside it in the same
+		// conversation.
+		left, right := st.table.Glued()
+		fields["glued_left"], fields["glued_right"] = left-st.gluedLeft, right-st.gluedRight
+	}
+	if len(st.unknown) > 0 {
+		describeUnknown(st.unknown, st.table, st.issued).add(fields)
+		fields["unknown_at"] = formatPlaces(st.unknownAt)
 	}
 	switch {
 	case pending > 0:
@@ -128,13 +160,53 @@ func (s *streams) finish(requestID string, stream bool) map[string]int {
 // the restore to the unknown counter; see pseudo.ShapedTokens. escaped says
 // text is a fragment of a tool input, still in JSON string encoding, where
 // a token at the beginning of a line stands behind the two bytes of "\n".
-func (st *streamState) count(text string, escaped bool) {
+// where names the place the text stood in, for the count by place.
+func (st *streamState) count(text string, escaped bool, where string) {
 	for _, s := range pseudo.ShapedSpans(text, escaped) {
-		if st.unknown == nil {
-			st.unknown = map[string]int{}
-		}
-		st.unknown[text[s[0]:s[1]]]++
+		st.note(text[s[0]:s[1]], where)
 	}
+}
+
+// note counts one occurrence of an unknown token at a place.
+func (st *streamState) note(token, where string) {
+	if st.unknown == nil {
+		st.unknown = map[string]int{}
+	}
+	if st.unknownAt == nil {
+		st.unknownAt = map[string]int{}
+	}
+	st.unknown[token]++
+	st.unknownAt[where]++
+}
+
+// nameTool remembers the tool of a block from its start event, so that the
+// count by place can say whose input a token stood in. A block that is no
+// tool call leaves no name.
+func (st *streamState) nameTool(ev payload.Event) {
+	var start struct {
+		Block struct {
+			Type string `json:"type"`
+			Name string `json:"name"`
+		} `json:"content_block"`
+	}
+	if json.Unmarshal(ev.Data, &start) != nil || start.Block.Name == "" {
+		return
+	}
+	if st.tools == nil {
+		st.tools = map[int]string{}
+	}
+	st.tools[ev.Index] = placeName(start.Block.Name)
+}
+
+// place returns the name of the block index for the count by place.
+func (st *streamState) place(index int, escaped bool) string {
+	if !escaped {
+		return "text"
+	}
+	if name := st.tools[index]; name != "" {
+		return "tool:" + name
+	}
+	return "tool"
 }
 
 // prune drops the state of every stream whose table the store no longer
@@ -219,7 +291,15 @@ func (p *privacyFilterPlugin) newStreamState(requestID string) *streamState {
 		log.Warnf("privacyfilter: no mapping table for the stream, passing it through with pseudonyms")
 		return &streamState{missing: true}
 	}
-	return &streamState{restorer: table.Restorer(), holds: make(map[int]*blockHold), unknown: map[string]int{}, deny: p.deny}
+	st := &streamState{
+		restorer: table.Restorer(), holds: make(map[int]*blockHold), unknown: map[string]int{}, deny: p.deny,
+		table: table, req: requestLabel(requestID),
+	}
+	st.gluedLeft, st.gluedRight = table.Glued()
+	if p.rt != nil {
+		st.issued = p.rt.issued
+	}
+	return st
 }
 
 // chunk restores the events of one chunk. It returns the new chunk body,
@@ -287,7 +367,11 @@ func (st *streamState) snapshot() streamSnapshot {
 	for k, v := range st.unknown {
 		unknown[k] = v
 	}
-	return streamSnapshot{holds: holds, restored: st.restored, flushed: st.flushed, unknown: unknown}
+	unknownAt := make(map[string]int, len(st.unknownAt))
+	for k, v := range st.unknownAt {
+		unknownAt[k] = v
+	}
+	return streamSnapshot{holds: holds, restored: st.restored, flushed: st.flushed, unknown: unknown, unknownAt: unknownAt}
 }
 
 // restore puts a snapshot back.
@@ -297,15 +381,16 @@ func (st *streamState) restore(s streamSnapshot) {
 		hold := h
 		st.holds[i] = &hold
 	}
-	st.restored, st.flushed, st.unknown = s.restored, s.flushed, s.unknown
+	st.restored, st.flushed, st.unknown, st.unknownAt = s.restored, s.flushed, s.unknown, s.unknownAt
 }
 
 // streamSnapshot is the state of a stream before a chunk, by value.
 type streamSnapshot struct {
-	holds    map[int]blockHold
-	restored int
-	flushed  int
-	unknown  map[string]int
+	holds     map[int]blockHold
+	restored  int
+	flushed   int
+	unknown   map[string]int
+	unknownAt map[string]int
 }
 
 // event returns the bytes to deliver for one event, and keep == false when
@@ -333,6 +418,9 @@ func (st *streamState) event(ev payload.Event) (raw []byte, keep bool, err error
 		return st.flushBefore(out, -1), true, nil
 	}
 	if !payload.Streamed(ev) {
+		if ev.Type == payload.EventContentBlockStart {
+			st.nameTool(ev)
+		}
 		out, errWhole := st.whole(ev)
 		return out, true, errWhole
 	}
@@ -348,7 +436,10 @@ func (st *streamState) event(ev payload.Event) (raw []byte, keep bool, err error
 
 	hold := st.holds[ev.Index]
 	if hold == nil {
-		hold = &blockHold{tail: mapping.NewTail(st.restorer), escaped: field.Escaped, deltaType: payload.DeltaText}
+		hold = &blockHold{
+			tail: mapping.NewTail(st.restorer), escaped: field.Escaped, deltaType: payload.DeltaText,
+			where: st.place(ev.Index, field.Escaped),
+		}
 		if field.Escaped {
 			hold.deltaType = payload.DeltaInputJSON
 		}
@@ -360,7 +451,7 @@ func (st *streamState) event(ev payload.Event) (raw []byte, keep bool, err error
 		// harmless but pointless; the event is dropped instead.
 		return nil, false, nil
 	}
-	st.count(restored, field.Escaped)
+	st.count(restored, field.Escaped, hold.where)
 	if changed {
 		st.restored++
 	}
@@ -387,7 +478,7 @@ func (st *streamState) whole(ev payload.Event) ([]byte, error) {
 	}
 	out, replaced, err := payload.ReplaceData(ev, st.deny, func(_ payload.Path, text string) (string, bool) {
 		restored, changed := st.restorer.Restore(text, false)
-		st.count(restored, false)
+		st.count(restored, false, "event")
 		return restored, changed
 	})
 	if err != nil {
@@ -424,7 +515,7 @@ func (st *streamState) flushBefore(raw []byte, index int) []byte {
 		if restored == "" {
 			continue
 		}
-		st.count(restored, hold.escaped)
+		st.count(restored, hold.escaped, hold.where)
 		if changed {
 			st.restored++
 		}

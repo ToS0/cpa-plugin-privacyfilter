@@ -397,6 +397,8 @@ func (p *privacyFilterPlugin) pseudonymizeRequest(req pluginapi.RequestIntercept
 	log.WithFields(log.Fields{
 		"source_format":  req.SourceFormat,
 		"session_source": string(res.session.Source),
+		"session":        tableLabel(res.table),
+		"req":            requestLabel(req.RequestID),
 		"caller_scoped":  res.session.Caller != "",
 		"replacements":   formatCounts(res.counts),
 		"kept":           formatCounts(res.kept),
@@ -448,6 +450,8 @@ func (p *privacyFilterPlugin) pseudonymizeAgain(req pluginapi.RequestInterceptRe
 	log.WithFields(log.Fields{
 		"source_format":  req.SourceFormat,
 		"session_source": string(res.session.Source),
+		"session":        tableLabel(res.table),
+		"req":            requestLabel(req.RequestID),
 		"replacements":   formatCounts(res.counts),
 		"kept":           formatCounts(res.kept),
 		"distinct":       len(res.added),
@@ -479,7 +483,9 @@ func (p *privacyFilterPlugin) runForward(headers http.Header, metadata map[strin
 	// The table belongs to the conversation and outlives the request: the
 	// values of earlier turns are already in it, and the values of this one
 	// are added.
-	return p.forward(session, key, p.store.Open(key, gen), gen, body)
+	table := p.store.Open(key, gen)
+	p.nameTable(table, session)
+	return p.forward(session, key, table, gen, body)
 }
 
 // runForwardBound is the forward pass over a table an earlier pass of the
