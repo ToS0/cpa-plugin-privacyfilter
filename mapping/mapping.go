@@ -105,8 +105,25 @@ type Table struct {
 	hitsMu sync.Mutex
 	hits   map[string]int
 
+	// gluedLeft and gluedRight count, over the whole life of the table, the
+	// pseudonyms in a hex shape that the restore found and left alone
+	// because a letter or digit stood against them; see Glued.
+	gluedLeft  atomic.Uint64
+	gluedRight atomic.Uint64
+
 	// restorer is the one live handle over the table; see Restorer.
 	restorer restorer
+}
+
+// Glued returns how often the restore met a pseudonym of the table in a hex
+// shape and left it alone because a letter or digit stood directly in front
+// of it or behind it. Such a token reaches the client as a pseudonym: a
+// suffix the model glued on, "d-…2", or text in an encoding the boundary
+// rule does not read. The counts run over the life of the table; a caller
+// that wants those of one request takes the difference of two readings and
+// gets, for a conversation with requests in parallel, the sum of them.
+func (t *Table) Glued() (left, right uint64) {
+	return t.gluedLeft.Load(), t.gluedRight.Load()
 }
 
 // NewTable creates an empty table bound to a generator.
@@ -339,7 +356,7 @@ func (t *Table) PseudonymSpans(text string) [][2]int {
 	}
 	var spans [][2]int
 	for i := 0; i < len(text); {
-		if !tr.starts[text[i]] || leftGlued(text, i, "") {
+		if !tr.starts[text[i]] || leftGlued(text, i, "", false) {
 			i++
 			continue
 		}
@@ -487,6 +504,11 @@ type trieNode struct {
 	plain     string
 	escaped   string
 	pseudonym string
+	// shaped marks a row whose pseudonym is a hex token or a hex address,
+	// the kinds upperCaseRestores names. Such a pseudonym does not occur in
+	// text by chance, so one the boundary rule leaves alone is worth
+	// counting; a person pseudonym inside a longer word is just that word.
+	shaped bool
 }
 
 // trie is one build of the search structure over the rows of a table. It is
@@ -614,6 +636,7 @@ func (tr *trie) insertSpelling(e Entry, spelling string, alias bool) {
 	node.plain = e.Original
 	node.escaped = jsonEscape(e.Original)
 	node.pseudonym = e.Pseudonym
+	node.shaped = upperCaseRestores(e.Kind)
 	tr.starts[spelling[0]] = true
 }
 
@@ -643,12 +666,22 @@ func (r *restorer) restore(text string, escaped bool, edge string, next bool) (s
 	last := 0
 
 	for i := 0; i < len(text); {
-		if !tr.starts[text[i]] || leftGlued(text, i, edge) {
+		if !tr.starts[text[i]] {
+			i++
+			continue
+		}
+		if leftGlued(text, i, edge, escaped) {
+			if tr.shapedAt(text, i) {
+				r.t.gluedLeft.Add(1)
+			}
 			i++
 			continue
 		}
 		hits, ends, status := tr.chain(text, i, true)
 		if len(hits) == 0 || !(status == chainAlone || (status == chainAtEnd && !next)) {
+			if len(hits) > 0 && hits[0].shaped {
+				r.t.gluedRight.Add(1)
+			}
 			i++
 			continue
 		}
@@ -696,20 +729,67 @@ func isTokenRune(r rune) bool {
 // decision at the front of text, and within its first bytes, where an
 // escape may reach back over a fragment boundary, is the one the whole
 // text would get.
-func leftGlued(text string, i int, edge string) bool {
+//
+// escaped says the text is the content of a JSON string as it stands on the
+// wire, the fragments of a tool input. There the character in front is what
+// the escape sequence in front stands for: the line feed of "\n" and the tab
+// of "\t" delimit, although the bytes end in a letter, and a pseudonym at
+// the beginning of a line of a file the model writes comes back like any
+// other. Read byte by byte, as this rule did before, every such line kept
+// its pseudonym. A position inside an escape sequence, the n of "\n" itself,
+// begins no pseudonym at all and is reported as glued: "\tim" is a tab in
+// front of "im", not a backslash in front of a name. See detect.JSONTail.
+func leftGlued(text string, i int, edge string, escaped bool) bool {
 	first, _ := utf8.DecodeRuneInString(text[i:])
 	if !isTokenRune(first) {
 		return false
 	}
 	before := text[:i]
-	if i < escapeLen {
-		before = edge + before
+	if !escaped {
+		if i < escapeLen {
+			before = edge + before
+		}
+		if before == "" || detect.PercentEscapeEnds(before) {
+			return false
+		}
+		prev, _ := utf8.DecodeLastRuneInString(before)
+		return isTokenRune(prev)
 	}
-	if before == "" || detect.PercentEscapeEnds(before) {
+	prev, inside, open := detect.JSONTail(before)
+	if edge != "" && (open || i < escapeLen) {
+		before = edge + before
+		prev, inside, _ = detect.JSONTail(before)
+	}
+	if before == "" {
 		return false
 	}
-	prev, _ := utf8.DecodeLastRuneInString(before)
+	if inside {
+		return true
+	}
+	if detect.PercentEscapeEnds(before) {
+		return false
+	}
 	return isTokenRune(prev)
+}
+
+// shapedAt reports whether the longest pseudonym that begins at text[i] is
+// one in a hex shape, see trieNode.shaped. It is asked only where the
+// boundary rule has already refused the position, for the count of what the
+// rule left standing.
+func (tr *trie) shapedAt(text string, i int) bool {
+	node := tr.root
+	shaped := false
+	for j := i; j < len(text); j++ {
+		next, ok := node.children[text[j]]
+		if !ok {
+			break
+		}
+		node = next
+		if node.terminal {
+			shaped = node.shaped
+		}
+	}
+	return shaped
 }
 
 // escapeLen is the length of a percent-escape, "%" and two hex digits.
@@ -807,17 +887,20 @@ func (tr *trie) chain(text string, i int, whole bool) (hits []*trieNode, ends []
 // restored although the next fragment began with a letter, so the stream
 // restored where the same text in one piece did not.
 func (r *restorer) Holdback(text string) int {
-	return r.holdback(text, "")
+	return r.holdback(text, "", false)
 }
 
-// holdback is Holdback over a text whose front edge is known; see restore.
-func (r *restorer) holdback(text string, edge string) int {
+// holdback is Holdback over a text whose front edge is known and whose
+// encoding is known; see restore. It has to judge the front of a pseudonym
+// exactly as restore does, or a pseudonym the one would restore is not held
+// whole by the other.
+func (r *restorer) holdback(text string, edge string, escaped bool) int {
 	tr := r.current()
 	if tr == nil {
 		return 0
 	}
 	for i := 0; i < len(text); {
-		if !tr.starts[text[i]] || leftGlued(text, i, edge) {
+		if !tr.starts[text[i]] || leftGlued(text, i, edge, escaped) {
 			// A pseudonym that would continue the word in front of it is
 			// never restored, so it is not worth waiting for either.
 			i++
@@ -863,21 +946,32 @@ func jsonEscape(s string) string {
 type Tail struct {
 	r    *restorer
 	held string
-	// edge is the end of the text delivered so far, at most edgeLen bytes.
+	// edge is the end of the text delivered so far, see frontEdge.
 	edge string
 }
 
-// edgeLen is the length of the front edge a Tail remembers: the longest
-// UTF-8 sequence, so the last rune is always whole, and more than a
-// percent-escape.
-const edgeLen = utf8.UTFMax
+// edgeLen is the length of the front edge a Tail remembers at least: more
+// than the longest UTF-8 sequence, so the last rune is always whole, more
+// than a percent-escape, and more than the six bytes of a "\uXXXX" escape
+// of JSON string encoding.
+const edgeLen = 8
 
-// lastBytes returns the last n bytes of s, or all of s when it is shorter.
-func lastBytes(s string, n int) string {
-	if len(s) <= n {
+// edgeMax bounds the edge when backslashes run on in front of it.
+const edgeMax = 64
+
+// frontEdge returns the end of s that a Tail keeps as its edge: the last
+// edgeLen bytes, and the backslashes that stand in a row in front of them,
+// because in JSON string encoding a backslash escapes or is escaped
+// according to how many there are.
+func frontEdge(s string) string {
+	start := len(s) - edgeLen
+	if start <= 0 {
 		return s
 	}
-	return s[len(s)-n:]
+	for start > 0 && len(s)-start < edgeMax && s[start-1] == '\\' {
+		start--
+	}
+	return s[start:]
 }
 
 // NewTail returns an empty tail over r. A restorer that is not one of this
@@ -899,7 +993,7 @@ func (t *Tail) Push(fragment string, escaped bool) (out string, changed bool) {
 		return fragment, false
 	}
 	combined := t.held + fragment
-	n := t.r.holdback(combined, t.edge)
+	n := t.r.holdback(combined, t.edge, escaped)
 	emit, held := combined[:len(combined)-n], combined[len(combined)-n:]
 	t.held = held
 	if emit == "" {
@@ -911,7 +1005,7 @@ func (t *Tail) Push(fragment string, escaped bool) (out string, changed bool) {
 		next = isTokenRune(first)
 	}
 	out, changed = t.r.restore(emit, escaped, t.edge, next)
-	t.edge = lastBytes(t.edge+emit, edgeLen)
+	t.edge = frontEdge(t.edge + emit)
 	return out, changed
 }
 
@@ -927,6 +1021,6 @@ func (t *Tail) Flush(escaped bool) (out string, changed bool) {
 		return held, false
 	}
 	out, changed = t.r.restore(held, escaped, t.edge, false)
-	t.edge = lastBytes(t.edge+held, edgeLen)
+	t.edge = frontEdge(t.edge + held)
 	return out, changed
 }

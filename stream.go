@@ -125,13 +125,15 @@ func (s *streams) finish(requestID string, stream bool) map[string]int {
 }
 
 // count adds the tokens of text that still have the plugin's shape after
-// the restore to the unknown counter; see pseudo.ShapedTokens.
-func (st *streamState) count(text string) {
-	for _, tok := range pseudo.ShapedTokens(text) {
+// the restore to the unknown counter; see pseudo.ShapedTokens. escaped says
+// text is a fragment of a tool input, still in JSON string encoding, where
+// a token at the beginning of a line stands behind the two bytes of "\n".
+func (st *streamState) count(text string, escaped bool) {
+	for _, s := range pseudo.ShapedSpans(text, escaped) {
 		if st.unknown == nil {
 			st.unknown = map[string]int{}
 		}
-		st.unknown[tok]++
+		st.unknown[text[s[0]:s[1]]]++
 	}
 }
 
@@ -358,7 +360,7 @@ func (st *streamState) event(ev payload.Event) (raw []byte, keep bool, err error
 		// harmless but pointless; the event is dropped instead.
 		return nil, false, nil
 	}
-	st.count(restored)
+	st.count(restored, field.Escaped)
 	if changed {
 		st.restored++
 	}
@@ -385,7 +387,7 @@ func (st *streamState) whole(ev payload.Event) ([]byte, error) {
 	}
 	out, replaced, err := payload.ReplaceData(ev, st.deny, func(_ payload.Path, text string) (string, bool) {
 		restored, changed := st.restorer.Restore(text, false)
-		st.count(restored)
+		st.count(restored, false)
 		return restored, changed
 	})
 	if err != nil {
@@ -422,7 +424,7 @@ func (st *streamState) flushBefore(raw []byte, index int) []byte {
 		if restored == "" {
 			continue
 		}
-		st.count(restored)
+		st.count(restored, hold.escaped)
 		if changed {
 			st.restored++
 		}

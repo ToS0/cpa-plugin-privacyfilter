@@ -19,9 +19,28 @@ import (
 // because real Tailscale and Docker values share them and would only add
 // noise. The result keeps duplicates; the caller counts.
 func ShapedTokens(text string) []string {
-	var out []string
+	spans := ShapedSpans(text, false)
+	if len(spans) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(spans))
+	for _, s := range spans {
+		out = append(out, text[s[0]:s[1]])
+	}
+	return out
+}
+
+// ShapedSpans returns the byte spans of the tokens ShapedTokens names, in
+// order. escaped says text is the content of a JSON string as it stands on
+// the wire, a fragment of a tool input: there the character in front of a
+// token is what the escape sequence in front stands for, so a token at the
+// beginning of a line, behind the two bytes of "\n", is a token. Read byte
+// by byte, as before, the letter n hid every such token from the count,
+// which is why the lines of a written file never showed in it.
+func ShapedSpans(text string, escaped bool) [][2]int {
+	var out [][2]int
 	for i := 0; i < len(text); i++ {
-		if i > 0 && continuesWord(text[i-1]) && !detect.PercentEscapeEnds(text[:i]) {
+		if !shapedBoundary(text, i, escaped) {
 			continue
 		}
 		var n, width int
@@ -40,10 +59,32 @@ func ShapedTokens(text string) []string {
 		if end < len(text) && continuesWord(text[end]) {
 			continue
 		}
-		out = append(out, text[i:end])
+		out = append(out, [2]int{i, end})
 		i = end - 1
 	}
 	return out
+}
+
+// shapedBoundary reports whether a token may begin at text[i]: nothing in
+// front, or a character that does not continue a word.
+func shapedBoundary(text string, i int, escaped bool) bool {
+	if i == 0 {
+		return true
+	}
+	if !continuesWord(text[i-1]) {
+		return true
+	}
+	if detect.PercentEscapeEnds(text[:i]) {
+		return true
+	}
+	if !escaped {
+		return false
+	}
+	last, inside, _ := detect.JSONTail(text[:i])
+	if inside {
+		return false
+	}
+	return !(last >= 0x80 || last >= '0' && last <= '9' || last >= 'a' && last <= 'z' || last >= 'A' && last <= 'Z')
 }
 
 // continuesWord reports whether the byte c binds to a neighbouring token:
