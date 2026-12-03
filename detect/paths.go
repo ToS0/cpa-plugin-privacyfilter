@@ -3,6 +3,7 @@ package detect
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -155,6 +156,34 @@ func (d *pathsDetector) Name() string { return "paths" }
 // segment divides it into words, see segments. A space ends the path unless
 // the text says the name goes on, see continued.
 func (d *pathsDetector) Scan(text string) []Match {
+	return d.scan(text, nil)
+}
+
+// ScanSettled is Scan over text an earlier pass over the same table has
+// rewritten; settled are the spans at which pseudonyms of the table stand in
+// it, in order of position. A bare token is a path by its shape, and the
+// first pass changes that shape where it replaces a term in the first
+// segment: "host.lan/kunde/x.txt" is a host or a module path to bareShape
+// because of the dot, the term layer replaces the host, the pseudonym has
+// no dot, and what was no path is now a bare path with a file extension.
+// Scan would replace the directories the first pass left, on every request
+// anew, and the output of the first pass would not stay byte for byte. So a
+// bare token with a pseudonym of the table in its first segment yields
+// nothing here: the first pass has seen it and replaced what its rules
+// replace. An anchored path is not judged by its shape and is scanned as
+// ever, and so is a bare token whose first segment the first pass left.
+//
+// The rule belongs to the second pass alone. In a first pass such a token
+// comes from a file or a quote that holds a pseudonym in front of a
+// directory nobody has seen yet, and the net of this layer has to hold
+// there; and it asks the table, not the shape of the first segment, because
+// a pseudonym of another conversation is no word of this one.
+func (d *pathsDetector) ScanSettled(text string, settled [][2]int) []Match {
+	return d.scan(text, settled)
+}
+
+// scan is Scan and, with settled, ScanSettled.
+func (d *pathsDetector) scan(text string, settled [][2]int) []Match {
 	if text == "" || (!strings.Contains(text, "/") && !strings.Contains(text, "-")) {
 		return nil
 	}
@@ -167,10 +196,33 @@ func (d *pathsDetector) Scan(text string) []Match {
 			continue
 		}
 		end = continued(text, start, end)
-		out = d.segments(text, start, end, out)
+		if !settledHead(text, start, end, settled) {
+			out = d.segments(text, start, end, out)
+		}
 		i = end
 	}
 	return out
+}
+
+// settledHead reports whether the path text[start:end] is a bare token with
+// one of spans in its first segment, see ScanSettled. A path that begins
+// with a slash, "~/", "./" or "../" is anchored and never is; the slash
+// behind a shell variable is where such a path begins, so it is anchored
+// too. spans are sorted by position.
+func settledHead(text string, start, end int, spans [][2]int) bool {
+	if len(spans) == 0 || start >= end {
+		return false
+	}
+	tok := text[start:end]
+	if tok[0] == '/' || strings.HasPrefix(tok, "~/") || strings.HasPrefix(tok, "./") || strings.HasPrefix(tok, "../") {
+		return false
+	}
+	head := end
+	if slash := strings.IndexByte(tok, '/'); slash >= 0 {
+		head = start + slash
+	}
+	i := sort.Search(len(spans), func(i int) bool { return spans[i][1] > start })
+	return i < len(spans) && spans[i][0] < head
 }
 
 // continued returns where the path text[start:end] really ends when a

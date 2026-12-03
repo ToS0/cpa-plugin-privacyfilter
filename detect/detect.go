@@ -388,10 +388,28 @@ func hasTokenBoundaries(text string, start, end int) bool {
 // pass over pseudonymized text a no-op. An excluded match still takes part
 // in the precedence: it shields its span from the matches of later layers,
 // see Match.excluded.
+//
+// Settled, when set, says that the text is the output of an earlier pass
+// over the same table, as in the hook after authentication, and that this
+// pass has to leave that output byte for byte. Exclude and Inert keep the
+// pseudonyms. They do not keep a token whose shape the earlier pass changed
+// by replacing a part of it: a layer that judges a token by its shape as a
+// whole then judges the same token differently. Such a layer implements
+// settledScanner and is handed the spans of Inert.
 type Composite struct {
 	Layers  []Detector
 	Exclude func(value string) bool
 	Inert   func(text string) [][2]int
+	Settled bool
+}
+
+// settledScanner is a layer that judges a token by its shape as a whole and
+// therefore has to know where an earlier pass rewrote the text. Composite
+// calls ScanSettled in place of Scan when Settled is set and the text holds
+// a pseudonym of the table; inert are the spans of Composite.Inert, in order
+// of position.
+type settledScanner interface {
+	ScanSettled(text string, inert [][2]int) []Match
 }
 
 var _ Detector = (*Composite)(nil)
@@ -488,7 +506,7 @@ func (c *Composite) Scan(text string) []Match {
 		if d == nil {
 			continue
 		}
-		hits := d.Scan(text)
+		hits := c.scanLayer(d, text, inert)
 		if (c.Exclude != nil || len(inert) > 0) && len(hits) > 0 {
 			// A copy, because Merge leaves its arguments alone and a
 			// detector may hand out a slice it keeps.
@@ -523,6 +541,18 @@ func (c *Composite) Scan(text string) []Match {
 // overlapsSpan reports whether m shares a byte with one of spans, which are
 // sorted by start and disjoint, as Table.PseudonymSpans returns them. A
 // span that ends where m begins does not overlap.
+// scanLayer scans text with one layer: through ScanSettled where the pass
+// runs over settled text that holds a pseudonym and the layer knows how,
+// through Scan otherwise.
+func (c *Composite) scanLayer(d Detector, text string, inert [][2]int) []Match {
+	if c.Settled && len(inert) > 0 {
+		if s, ok := d.(settledScanner); ok {
+			return s.ScanSettled(text, inert)
+		}
+	}
+	return d.Scan(text)
+}
+
 func overlapsSpan(spans [][2]int, m Match) bool {
 	i := sort.Search(len(spans), func(i int) bool { return spans[i][1] > m.Start })
 	return i < len(spans) && spans[i][0] < m.End

@@ -533,6 +533,11 @@ func (p *privacyFilterPlugin) forward(session pseudo.Session, key string, table 
 	// that quotes a pseudonym must not pseudonymize the plugin's own output
 	// a second time, and Knows alone sees only a candidate that equals one.
 	det.Inert = table.PseudonymSpans
+	// The second hook of a request walks the output of the first. Where the
+	// first pass replaced a term in the first segment of a bare token, the
+	// token has another shape now, and a layer that goes by the shape must
+	// not find a path in what the first pass left, see Composite.Settled.
+	det.Settled = session.Source == pseudo.SourceBound
 	counts := make(map[detect.Kind]int)
 	kept := make(map[detect.Kind]int)
 	places := make(map[string]int)
