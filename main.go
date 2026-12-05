@@ -315,6 +315,19 @@ func (p *privacyFilterPlugin) initPseudonymize() error {
 	}
 	p.renderers = renderers
 
+	// The literal person terms reserve their pseudonyms in every table, in
+	// the order the list loads them: two persons that draw the same name
+	// then get the same two names from every build of a conversation's
+	// table, whichever of them the first request after a gap names first.
+	// See mapping.Table.SetPersons.
+	var persons []string
+	for _, t := range entries {
+		if t.Value != "" && detect.Kind(t.Kind) == detect.KindPerson {
+			persons = append(persons, t.Value)
+		}
+	}
+	p.persons = mapping.NewPersons(persons)
+
 	// The networks of the term list keep their structure in the pseudonyms;
 	// a cidr term that is no plain network (wildcards) is left to the
 	// renderer.

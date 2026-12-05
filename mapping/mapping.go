@@ -82,8 +82,18 @@ type Table struct {
 	originals map[string]int
 	// avoid, when set, names further values a pseudonym must not equal; the
 	// plugin passes the literals of its term list. See SetAvoid.
-	avoid  func(pseudonym string) bool
-	maxLen int
+	avoid func(pseudonym string) bool
+	// persons is the list of literal person terms, see SetPersons.
+	// reserved maps each of them to the attempt the reservation gave it,
+	// reservedBy each reserved name in lower case to its person; both are
+	// nil until the first person row needs them and are dropped when the
+	// list changes. personNames maps every person pseudonym of the table in
+	// lower case to the lower-cased original it stands for.
+	persons     *Persons
+	reserved    map[string]int
+	reservedBy  map[string]string
+	personNames map[string]string
+	maxLen      int
 	// version counts the inserts. The restorer's search trie carries the
 	// version it was built from and is rebuilt when the two differ, so a
 	// row added by a later request is found by the next restore without
@@ -164,6 +174,7 @@ func NewTable(gen Generator) *Table {
 		byKey:       make(map[tableKey]Entry),
 		byPseudonym: make(map[string]Entry),
 		originals:   make(map[string]int),
+		personNames: make(map[string]string),
 	}
 	t.restorer.t = t
 	return t
@@ -196,6 +207,100 @@ func (t *Table) SetAvoid(avoid func(pseudonym string) bool) {
 	t.mu.Unlock()
 }
 
+// Persons is the list of literal person terms whose pseudonyms every table
+// reserves, see SetPersons. It is built once per configuration and shared by
+// all tables; nobody changes it afterwards.
+type Persons struct {
+	names []string
+}
+
+// NewPersons returns the list of values in the order given, lower-cased
+// and without duplicates, or nil when no value remains. The order is the
+// priority of the reservation: a value keeps its name against every value
+// after it, so a term appended to the list moves no name the list already
+// gave out.
+func NewPersons(values []string) *Persons {
+	seen := make(map[string]bool, len(values))
+	names := make([]string, 0, len(values))
+	for _, v := range values {
+		low := strings.ToLower(v)
+		if low == "" || seen[low] {
+			continue
+		}
+		seen[low] = true
+		names = append(names, low)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return &Persons{names: names}
+}
+
+// SetPersons gives the table the person terms whose pseudonyms it reserves.
+// A person pseudonym is a name out of a short list, so two persons often
+// draw the same name on attempt 0, and without a reservation the one that
+// reached the table first kept it. A table that is built again, after its
+// TTL ran out, after a restart or after an eviction, would then hand the
+// name to whichever person the first request after the gap mentioned first,
+// and the same person would carry another name for the rest of the
+// conversation. The reservation runs the collision rule over the whole list
+// in its order, with the generator of the table and without regard to what
+// the table holds, so it depends on the salt, the renderers and the list
+// alone and is the same for every build of the table. Lookup starts a
+// listed person at its reserved attempt, and no other value takes a name
+// reserved for someone else. The reservation adds no row: the way back
+// restores only what the conversation carried. The plugin calls SetPersons
+// on every request; a list other than the current one drops the reservation
+// so the next person row computes it again. Nil clears it.
+func (t *Table) SetPersons(p *Persons) {
+	t.mu.Lock()
+	if p != t.persons {
+		t.persons = p
+		t.reserved, t.reservedBy = nil, nil
+	}
+	t.mu.Unlock()
+}
+
+// reserveLocked computes the reservation of SetPersons if it is missing.
+// The caller holds t.mu for writing. Beyond maxGeneratorAttempts render
+// appends the attempt itself, so the loop ends even when the list holds
+// more persons than the name list has names.
+func (t *Table) reserveLocked() {
+	if t.persons == nil || t.reserved != nil {
+		return
+	}
+	t.reserved = make(map[string]int, len(t.persons.names))
+	t.reservedBy = make(map[string]string, len(t.persons.names))
+	for _, v := range t.persons.names {
+		for attempt := 0; ; attempt++ {
+			low := strings.ToLower(t.render(detect.KindPerson, v, attempt))
+			if _, taken := t.reservedBy[low]; taken || low == v || (t.avoid != nil && t.avoid(low)) {
+				continue
+			}
+			t.reserved[v] = attempt
+			t.reservedBy[low] = v
+			break
+		}
+	}
+}
+
+// personFreeLocked reports whether pseudonym may stand for the person
+// whose lower-cased original is low: no row of another person holds the
+// name in any letter case, and the reservation keeps it for no one else.
+// Two persons whose names differ only in case would read as one person to
+// the model, and on the way back the case it happened to write would
+// decide which of the two the text named. The caller holds t.mu.
+func (t *Table) personFreeLocked(pseudonym, low string) bool {
+	name := strings.ToLower(pseudonym)
+	if holder, ok := t.personNames[name]; ok && holder != low {
+		return false
+	}
+	if owner, ok := t.reservedBy[name]; ok && owner != low {
+		return false
+	}
+	return true
+}
+
 // Lookup returns the pseudonym for value under kind, creating the entry on
 // first use. The pair (kind, value) is the identity of an entry: the same
 // pair always returns the same pseudonym within a table, and because the
@@ -207,6 +312,15 @@ func (t *Table) SetAvoid(avoid func(pseudonym string) bool) {
 // pseudonym is found. The chosen attempt is recorded in the Entry. A
 // collision raises the attempt only for the later of the two values, so the
 // first value keeps the pseudonym the conversation already knows.
+//
+// A person is the exception, because its pseudonyms come from a list short
+// enough that collisions are common and the first value of a rebuilt table
+// is not the first value of the conversation. A person of the list given to
+// SetPersons starts at its reserved attempt; every person skips a name that
+// another person holds in any letter case or that is reserved for another
+// person. A listed person therefore gets the same name from every build of
+// the table, unless a value the table already holds as an original equals
+// it; only then does the attempt rise past the reservation.
 func (t *Table) Lookup(kind detect.Kind, value string) string {
 	key := tableKey{kind: kind, value: value}
 
@@ -225,9 +339,22 @@ func (t *Table) Lookup(kind detect.Kind, value string) string {
 	}
 
 	attempt := 0
+	person := kind == detect.KindPerson
+	var low string
+	if person {
+		low = strings.ToLower(value)
+		t.reserveLocked()
+		if reserved, ok := t.reserved[low]; ok {
+			attempt = reserved
+		}
+	}
 	var pseudonym string
 	for {
 		pseudonym = t.render(kind, value, attempt)
+		if person && !t.personFreeLocked(pseudonym, low) {
+			attempt++
+			continue
+		}
 		_, taken := t.byPseudonym[pseudonym]
 		// A marker range of the address pseudonyms is what every attempt
 		// renders for a network of the range's length, an IPv4 /10 or an
@@ -246,6 +373,9 @@ func (t *Table) Lookup(kind detect.Kind, value string) string {
 	t.byKey[key] = e
 	t.byPseudonym[pseudonym] = e
 	t.originals[value]++
+	if person {
+		t.personNames[strings.ToLower(pseudonym)] = low
+	}
 	if len(pseudonym) > t.maxLen {
 		t.maxLen = len(pseudonym)
 	}

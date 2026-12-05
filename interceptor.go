@@ -72,6 +72,10 @@ type privacyFilterPlugin struct {
 	// termLiterals are the literal values of the term list. No pseudonym
 	// of a conversation may equal one of them, see mapping.Table.SetAvoid.
 	termLiterals map[string]bool
+	// persons are the literal person terms in the order the list loads
+	// them; every table reserves their pseudonyms, see
+	// mapping.Table.SetPersons. Nil when the list holds no person.
+	persons *mapping.Persons
 }
 
 // isTermLiteral reports whether s is a literal of the term list.
@@ -527,6 +531,7 @@ func (p *privacyFilterPlugin) generator(key string) (*pseudo.Generator, error) {
 func (p *privacyFilterPlugin) forward(session pseudo.Session, key string, table *mapping.Table, gen *pseudo.Generator, body []byte) (res forwardResult, err error) {
 	res.session = session
 	table.SetAvoid(p.isTermLiteral)
+	table.SetPersons(p.persons)
 	det := detect.NewComposite(table.Knows, p.layers...)
 	// Where a pseudonym of the table stands in the text, nothing that
 	// overlaps it is detected: the second pass of a request and a request
