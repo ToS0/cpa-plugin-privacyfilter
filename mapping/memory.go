@@ -11,12 +11,15 @@ import (
 const MemoryKeyLen = 16
 
 // defaultMemoryTTL is how long a conversation's memory lives without being
-// used. It is measured in hours where the table is measured in minutes: the
+// used. It is measured in days where the table is measured in minutes: the
 // table holds originals and is dropped as soon as the conversation pauses,
 // the memory holds digests only and has to bridge the pause, because the
 // decision it serves, whether the model or the user's side had a value
-// first, has to come out the same after the pause as before it.
-const defaultMemoryTTL = 24 * time.Hour
+// first, has to come out the same after the pause as before it. Thirty
+// days, because a conversation is taken up again after a few days off or
+// weeks later for the context it holds; until 6 December it was 24 hours.
+// The memory lives in the process, a restart ends it all the same.
+const defaultMemoryTTL = 30 * 24 * time.Hour
 
 // Memory is what a conversation remembers beyond its table: the digests of
 // the values the forward pass has replaced, and the digests of the values it

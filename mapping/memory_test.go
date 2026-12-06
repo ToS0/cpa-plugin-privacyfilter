@@ -40,6 +40,27 @@ func TestStore_MemoryOutlivesTheTable(t *testing.T) {
 	}
 }
 
+// TestStore_MemoryDefaultLivesThirtyDays: without MemoryTTL a memory bridges
+// a pause of weeks, because a conversation is taken up again after days off
+// or for the context it holds, and ends a month after its last use.
+func TestStore_MemoryDefaultLivesThirtyDays(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	clock := func() time.Time { return now }
+	s := mapping.NewStore(mapping.StoreConfig{Now: clock})
+	m := s.Memory("a")
+	m.MarkSeen("k")
+
+	now = now.Add(29 * 24 * time.Hour)
+	if again := s.Memory("a"); again != m || !again.Seen("k") {
+		t.Fatal("the memory must survive a pause of 29 days")
+	}
+
+	now = now.Add(30*24*time.Hour + time.Second)
+	if later := s.Memory("a"); later == m || later.Seen("k") {
+		t.Fatal("the memory must end 30 days after its last use")
+	}
+}
+
 // TestStore_MemoryIsBounded: the store holds as many memories as tables and
 // evicts the one used least recently.
 func TestStore_MemoryIsBounded(t *testing.T) {

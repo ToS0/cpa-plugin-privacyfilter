@@ -18,7 +18,7 @@ type StoreConfig struct {
 	// logged. Default 1024.
 	MaxTables int
 	// MemoryTTL is how long a session's memory lives without being used,
-	// see Memory. Default 24 hours.
+	// see Memory. Default 30 days.
 	MemoryTTL time.Duration
 	// Now returns the current time; nil means time.Now. Tests inject a clock.
 	Now func() time.Time
