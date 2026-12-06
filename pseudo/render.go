@@ -17,9 +17,11 @@ import (
 // own output. Implementations are stateless.
 //
 // Two properties are mandatory and are tested for every renderer: the output
-// never looks like a value another detector would report (an IPv4 pseudonym
-// lives in 100.64.0.0/10 and is excluded via IsPseudonym; a hostname
-// pseudonym has no dot; a secret pseudonym has the prefix PF_), and the
+// never looks like a value another detector would report (a hostname
+// pseudonym has no dot; a secret pseudonym has the prefix PF_; an address
+// pseudonym is the exception, an address the address detectors do report,
+// which the forward pass leaves alone because the conversation's table
+// knows it), and the
 // output is ASCII without characters that JSON escapes, so a pseudonym reads
 // the same in a text field and inside a partial_json fragment.
 type Renderer interface {
@@ -58,27 +60,34 @@ type Renderer interface {
 //	KindSecret       PF_<12hex>
 //	KindURL          not rendered before milestone 3; falls back to KindSecret
 //
-// Every shape carries a marker a real value of the same kind does not have,
-// because Matches feeds IsPseudonym and a value that looks like a pseudonym
-// is never replaced. Two exceptions are deliberate and both need a check in
-// the wiring rather than here:
+// Every shape carries a marker a real value of the same kind rarely has, so
+// that a reader, the model included, can tell a pseudonym from a real value.
+// The forward pass does not exclude by that marker: a value is left alone
+// because the conversation's table knows it (mapping.Table.Knows and
+// PseudonymSpans), and a token of one of the hex shapes also by its shape
+// alone (ShapedSpans). Matches feeds IsPseudonym, which the tests use to
+// check that a renderer knows its own output. Two shapes share their space
+// with real values:
 //
 //   - KindIPv4 uses the whole CGNAT range 100.64.0.0/10, which is also the
 //     range Tailscale and Headscale hand out to their nodes. A real address
-//     from that range, and a network inside it, is taken for a pseudonym and
-//     leaves the machine unchanged. The range is kept whole because a narrow
-//     marker range inside it would collapse every masked IPv4 network to a
-//     single pseudonym, which the mapping table cannot resolve by raising the
-//     attempt. The wiring must therefore reject a configured KindIPv4 or
-//     KindCIDR term that IsPseudonym accepts, before the first request runs.
+//     from that range is not in the table and is replaced like any other,
+//     and the table never hands out a pseudonym that equals one of its
+//     originals or a literal of the term list. The range is kept whole
+//     because a narrow marker range inside it would collapse every masked
+//     IPv4 network to a single pseudonym, which the mapping table cannot
+//     resolve by raising the attempt. A cidr term that covers the whole
+//     range would render to itself on every attempt and is rejected when
+//     the list loads.
 //   - KindPerson renders an ordinary name from Names, so Matches accepts
-//     every entry of that list and every given name in it. A configured
-//     term that happens to equal one of them would never be replaced. The
-//     wiring therefore builds its renderers with RenderersExcludingNames
+//     every entry of that list and every given name in it. The table avoids
+//     a term literal in its exact spelling only, so a term that equals an
+//     entry could become the pseudonym of another person in another letter
+//     case and would then be left in the clear as the table's own output.
+//     The wiring therefore builds its renderers with RenderersExcludingNames
 //     over the configured literals: the entries they equal are left out of
 //     the list for that plugin, Render skips them and Matches no longer
-//     accepts them, and the term is replaced like any other. IsName tells
-//     whether a value is such an entry.
+//     accepts them. IsName tells whether a value is such an entry.
 const (
 	PrefixHost        = "h-"
 	PrefixDomain      = "d-"
@@ -436,9 +445,10 @@ func forceULA(a netip.Addr) netip.Addr {
 }
 
 // matchesCGNAT reports whether s is the canonical spelling of an IPv4 address
-// inside 100.64.0.0/10. Real addresses from that range, Tailscale's among
-// them, are covered by it and are never pseudonymized; see the note at the
-// shape table.
+// inside 100.64.0.0/10. It answers for the shape only: real addresses from
+// that range, Tailscale's among them, match as well, which is why the
+// forward pass excludes by the table and not by this test; see the note at
+// the shape table.
 func matchesCGNAT(s string) bool {
 	a, err := netip.ParseAddr(s)
 	if err != nil || !a.Is4() {

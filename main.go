@@ -298,11 +298,14 @@ func (p *privacyFilterPlugin) initPseudonymize() error {
 	}
 	p.termCount = len(entries)
 	// A literal term that equals an entry of the built-in name list, or the
-	// given name of one, would be its own pseudonym and never be replaced.
-	// Such entries are left out of the list for this plugin instead; the
-	// term is then detected and rendered like any other person, and every
-	// other person pseudonym stays as it was. The count is logged, not the
-	// names, which are the user's terms.
+	// given name of one, leaves that entry out of the list for this plugin.
+	// The table avoids a term literal in its exact spelling only; without
+	// this, the name could become the pseudonym of another person in another
+	// letter case, and the forward pass would take the real name in that
+	// spelling for the table's own output and leave it in the clear. The
+	// term is detected and rendered like any other person, and every other
+	// person pseudonym stays as it was. The count is logged, not the names,
+	// which are the user's terms.
 	literals := make([]string, 0, len(entries))
 	for _, t := range entries {
 		if t.Value != "" {

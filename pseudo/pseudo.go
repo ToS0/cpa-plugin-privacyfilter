@@ -8,7 +8,10 @@
 // is a decimal counter that the mapping table raises when two different
 // values would otherwise collide. Rendering is per kind: an IPv4 address
 // becomes another IPv4 address, a hostname a short token, and so on, so a
-// coding model can still compute with what it reads (see render.go).
+// coding model can still use what it reads as a value of its kind: an
+// address parses as an address, an IBAN passes its check digits (see
+// render.go). A value the model computes from a pseudonym is another matter;
+// see WithNetworks.
 //
 // Nothing in this package keeps state between calls, and nothing here
 // depends on time or randomness. The same secret, salt, kind, value and
@@ -56,9 +59,15 @@ type Generator struct {
 // network is rendered into the pseudonym of that network, with only the
 // host bits taken from its own digest. A network inside another configured
 // network lies inside that one's pseudonym as well. So "host X is in net
-// Y", "the gateway is in the same /24" and "X and Z are neighbours" stay
-// true for the model, and the model's own arithmetic inside a network
-// comes back through the table when it lands on a value the table holds.
+// Y" and "the gateway is in the same /24" stay true for the model.
+//
+// Host numbers do not: the host bits are hashed, so X and the address after
+// it are no neighbours among the pseudonyms. An address the model computes
+// inside a network either is in no table and goes back unrestored, or lands
+// on the pseudonym of another host the conversation carried and comes back
+// as that host's real address. Two hosts whose host bits collide get their
+// pseudonyms in the order the table meets them, and two configured networks
+// can draw the same pseudonym network; nothing reserves either.
 //
 // Addresses outside every configured network render as before, spread
 // over the whole marker range. Wildcard networks are ignored. The list is
@@ -276,10 +285,14 @@ func CheckSecret(secret []byte) error {
 }
 
 // IsPseudonym reports whether s, taken as a whole, has the shape of a
-// pseudonym produced by any registered renderer. The detect layer uses it to
-// exclude pseudonyms from re-detection, which is what makes the forward pass
-// idempotent. It does not consult a mapping table: a string of the right
-// shape counts even if it was never generated.
+// pseudonym produced by any registered renderer. It does not consult a
+// mapping table: a string of the right shape counts even if it was never
+// generated. The forward pass does not use it. Since 031f72b a value is kept
+// from a second replacement because the conversation's table knows it
+// (mapping.Table.Knows and PseudonymSpans), and since 8560e73 a token of a
+// hex shape also by its shape (ShapedSpans); a real address out of the
+// carrier-grade NAT range has the shape this reports and is replaced all the
+// same. The tests use it to check that every renderer knows its own output.
 func (g *Generator) IsPseudonym(s string) bool {
 	if s == "" {
 		return false
