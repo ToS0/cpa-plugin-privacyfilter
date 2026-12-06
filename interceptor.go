@@ -523,11 +523,19 @@ func (p *privacyFilterPlugin) generator(key string) (*pseudo.Generator, error) {
 	return gen, nil
 }
 
+// shapedSpans returns the spans of the tokens in the shape of a hex
+// pseudonym in decoded text, by the rule the return path counts unknown
+// tokens with, pseudo.ShapedSpans.
+func shapedSpans(text string) [][2]int {
+	return pseudo.ShapedSpans(text, false)
+}
+
 // forward performs detection and replacement over body with the table of
-// the conversation key. The exclude is the table itself, not the shape of
-// a pseudonym, so a value the plugin produced is left alone and a real
-// value that merely looks like one, a node address out of the
-// carrier-grade NAT range, is replaced.
+// the conversation key. The exclude is the table itself, so a value the
+// plugin produced is left alone and a real value that merely looks like
+// one, a node address out of the carrier-grade NAT range, is replaced. The
+// hex shapes are the exception: a token in the shape of a hex pseudonym is
+// left alone whether the table knows it or not, see Composite.Shaped.
 func (p *privacyFilterPlugin) forward(session pseudo.Session, key string, table *mapping.Table, gen *pseudo.Generator, body []byte) (res forwardResult, err error) {
 	res.session = session
 	table.SetAvoid(p.isTermLiteral)
@@ -538,6 +546,19 @@ func (p *privacyFilterPlugin) forward(session pseudo.Session, key string, table 
 	// that quotes a pseudonym must not pseudonymize the plugin's own output
 	// a second time, and Knows alone sees only a candidate that equals one.
 	det.Inert = table.PseudonymSpans
+	// A table knows its pseudonyms only while it lives. A conversation that
+	// quotes one of them from a capture, a transcript or a file meets, after
+	// a pause longer than the TTL or a restart, a table that does not know
+	// it: the path layer took the quote for an unknown directory and gave it
+	// a pseudonym of its own, the prefix broke at the quote, and where the
+	// quote came before its original in the text, the original lost its
+	// pseudonym to the next attempt. The hex shape, a prefix and twelve
+	// lower-case hex digits on token boundaries, is the plugin's own, so
+	// these tokens stand by their shape alone, for every table and every
+	// conversation; a real value of exactly that shape would leave in clear
+	// text, which is the price. The address shapes are left out: real
+	// Tailscale and ZeroTier addresses share the range.
+	det.Shaped = shapedSpans
 	// The second hook of a request walks the output of the first. Where the
 	// first pass replaced a term in the first segment of a bare token, the
 	// token has another shape now, and a layer that goes by the shape must

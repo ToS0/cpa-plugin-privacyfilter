@@ -807,8 +807,10 @@ func TestBuildPlugin_InvalidTermKindFails(t *testing.T) {
 // carrier-grade NAT range, a network inside it, an address under the marker
 // prefix or a token of the host shape, is accepted and replaced like any
 // other value. The exclude judges by the conversation's table, not by the
-// shape, so nothing takes such a value for the plugin's own output; and the
-// table never hands the value out as a pseudonym of something else. The one
+// shape, and the hex shapes, which every other layer leaves standing by
+// their shape alone, do not fence the term list, so nothing takes such a
+// value for the plugin's own output; and the table never hands the value
+// out as a pseudonym of something else. The one
 // refusal left is a network that covers the whole range: it can only map
 // onto itself.
 func TestBuildPlugin_TermInThePseudonymRangeIsReplaced(t *testing.T) {

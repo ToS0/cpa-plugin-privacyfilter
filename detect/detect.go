@@ -396,10 +396,24 @@ func hasTokenBoundaries(text string, start, end int) bool {
 // by replacing a part of it: a layer that judges a token by its shape as a
 // whole then judges the same token differently. Such a layer implements
 // settledScanner and is handed the spans of Inert.
+//
+// Shaped, when set, names further spans that no match may overlap, the
+// tokens in the shape of a hex pseudonym, whichever table issued them. The
+// table knows its pseudonyms only while it lives: after its TTL, a restart
+// or an eviction, a conversation that quotes one of them from a capture or
+// a file would have it pseudonymized a second time, and the prefix broke
+// at the quote. Shaped spans exclude like Inert spans, with two
+// differences. They are not handed to a settledScanner: the second pass
+// judges the first segment of a bare token by the table, not by the shape,
+// so the directories behind a foreign pseudonym are replaced as in the
+// first pass. And they do not fence the term list: a value the user listed
+// is replaced wherever it stands and whatever its shape, a term of the
+// host shape included.
 type Composite struct {
 	Layers  []Detector
 	Exclude func(value string) bool
 	Inert   func(text string) [][2]int
+	Shaped  func(text string) [][2]int
 	Settled bool
 }
 
@@ -490,8 +504,8 @@ func containsEarlier(earlier []Match, m Match) bool {
 	return false
 }
 
-// Scan implements Detector: it scans with every layer, applies Exclude and
-// Inert, and returns Merge over the layers in order.
+// Scan implements Detector: it scans with every layer, applies Exclude,
+// Inert and Shaped, and returns Merge over the layers in order.
 func (c *Composite) Scan(text string) []Match {
 	if c == nil || len(c.Layers) == 0 {
 		return nil
@@ -500,6 +514,10 @@ func (c *Composite) Scan(text string) []Match {
 	if c.Inert != nil {
 		inert = c.Inert(text)
 	}
+	fence := inert
+	if c.Shaped != nil {
+		fence = unionSpans(inert, c.Shaped(text))
+	}
 	layers := make([][]Match, 0, len(c.Layers))
 	excluded := 0
 	for _, d := range c.Layers {
@@ -507,13 +525,17 @@ func (c *Composite) Scan(text string) []Match {
 			continue
 		}
 		hits := c.scanLayer(d, text, inert)
-		if (c.Exclude != nil || len(inert) > 0) && len(hits) > 0 {
+		fenced := fence
+		if _, listed := d.(*termsDetector); listed {
+			fenced = inert
+		}
+		if (c.Exclude != nil || len(fenced) > 0) && len(hits) > 0 {
 			// A copy, because Merge leaves its arguments alone and a
 			// detector may hand out a slice it keeps.
 			marked := make([]Match, len(hits))
 			copy(marked, hits)
 			for i := range marked {
-				if (c.Exclude != nil && c.Exclude(marked[i].Value)) || overlapsSpan(inert, marked[i]) {
+				if (c.Exclude != nil && c.Exclude(marked[i].Value)) || overlapsSpan(fenced, marked[i]) {
 					marked[i].excluded = true
 					excluded++
 				}
@@ -556,4 +578,32 @@ func (c *Composite) scanLayer(d Detector, text string, inert [][2]int) []Match {
 func overlapsSpan(spans [][2]int, m Match) bool {
 	i := sort.Search(len(spans), func(i int) bool { return spans[i][1] > m.Start })
 	return i < len(spans) && spans[i][0] < m.End
+}
+
+// unionSpans merges two lists of spans, each sorted by start, into one that
+// is sorted and disjoint, as overlapsSpan needs it. A pseudonym of the table
+// has the hex shape itself, so the two lists of Composite.Scan share spans,
+// and the spans of a run of pseudonyms touch; both are joined.
+func unionSpans(a, b [][2]int) [][2]int {
+	if len(b) == 0 {
+		return a
+	}
+	if len(a) == 0 {
+		return b
+	}
+	all := make([][2]int, 0, len(a)+len(b))
+	all = append(append(all, a...), b...)
+	sort.Slice(all, func(i, j int) bool { return all[i][0] < all[j][0] })
+	out := all[:1]
+	for _, s := range all[1:] {
+		last := &out[len(out)-1]
+		if s[0] <= last[1] {
+			if s[1] > last[1] {
+				last[1] = s[1]
+			}
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
 }
