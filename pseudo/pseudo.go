@@ -49,8 +49,15 @@ type Generator struct {
 	renderers map[detect.Kind]Renderer
 	maxLen    int
 	// networks are the configured networks, longest prefix first; see
-	// WithNetworks.
+	// WithNetworks. listed are the same networks in the order of the list,
+	// the order in which they reserve their pseudonym networks.
 	networks []netip.Prefix
+	listed   []netip.Prefix
+	// tags selects the address rule of WithAddressTags; reserved holds the
+	// pseudonym network address of every configured network that reserved
+	// one, nil without tags.
+	tags     bool
+	reserved map[netip.Prefix]netip.Addr
 }
 
 // WithNetworks makes the generator keep the structure of the given
@@ -61,25 +68,30 @@ type Generator struct {
 // network lies inside that one's pseudonym as well. So "host X is in net
 // Y" and "the gateway is in the same /24" stay true for the model.
 //
-// Host numbers do not: the host bits are hashed, so X and the address after
-// it are no neighbours among the pseudonyms. An address the model computes
-// inside a network either is in no table and goes back unrestored, or lands
-// on the pseudonym of another host the conversation carried and comes back
-// as that host's real address. Two hosts whose host bits collide get their
-// pseudonyms in the order the table meets them, and two configured networks
-// can draw the same pseudonym network; nothing reserves either.
+// Host numbers do not: the host bits are hashed, or permuted with tags, so
+// X and the address after it are no neighbours among the pseudonyms.
+// Without tags an address the model computes inside a network either is in
+// no table and goes back unrestored, or lands on the pseudonym of another
+// host the conversation carried and comes back as that host's real
+// address; two hosts whose host bits collide get their pseudonyms in the
+// order the table meets them, and two configured networks can draw the
+// same pseudonym network. WithAddressTags closes all three.
 //
 // Addresses outside every configured network render as before, spread
 // over the whole marker range. Wildcard networks are ignored. The list is
-// part of what the pseudonyms depend on, like the term list.
+// part of what the pseudonyms depend on, like the term list, and with tags
+// its order as well.
 func (g *Generator) WithNetworks(nets []netip.Prefix) *Generator {
 	g.networks = g.networks[:0]
+	g.listed = g.listed[:0]
 	for _, n := range nets {
 		if n.IsValid() {
 			g.networks = append(g.networks, n.Masked())
+			g.listed = append(g.listed, n.Masked())
 		}
 	}
 	sort.SliceStable(g.networks, func(i, j int) bool { return g.networks[i].Bits() > g.networks[j].Bits() })
+	g.reserve()
 	return g
 }
 
@@ -96,10 +108,22 @@ func (g *Generator) containing(addr netip.Addr, limit int) (netip.Prefix, bool) 
 }
 
 // netAddr returns the pseudonym address of a configured network: the
-// address of its pseudonym network, masked. The prefix bits come from the
-// parent network's pseudonym when there is one, the rest from the digest
-// of the network itself.
+// address of its pseudonym network, masked. Attempt 0 of a network that
+// reserved one is the reservation, see WithAddressTags; otherwise see
+// netAddrRaw.
 func (g *Generator) netAddr(net netip.Prefix, attempt int) netip.Addr {
+	if attempt == 0 && g.reserved != nil {
+		if a, ok := g.reserved[net]; ok {
+			return a
+		}
+	}
+	return g.netAddrRaw(net, attempt)
+}
+
+// netAddrRaw is netAddr without the reservation. The prefix bits come from
+// the parent network's pseudonym when there is one, the rest from the
+// digest of the network itself.
+func (g *Generator) netAddrRaw(net netip.Prefix, attempt int) netip.Addr {
 	d := g.Digest(detect.KindCIDR, net.String(), attempt)
 	var base netip.Addr
 	if net.Addr().Is4() {
@@ -115,20 +139,6 @@ func (g *Generator) netAddr(net netip.Prefix, attempt int) netip.Addr {
 		return forceCGNAT(masked)
 	}
 	return forceULA(masked)
-}
-
-// hostAddr renders an address that lies inside a configured network: the
-// network's pseudonym prefix, then the host bits of base.
-func (g *Generator) hostAddr(addr, base netip.Addr) (netip.Addr, bool) {
-	net, ok := g.containing(addr, addr.BitLen())
-	if !ok {
-		return netip.Addr{}, false
-	}
-	out := combineBits(g.netAddr(net, 0), base, net.Bits())
-	if out.Is4() {
-		return forceCGNAT(out), true
-	}
-	return forceULA(out), true
 }
 
 // combineBits takes the first bits of prefix and the rest from host.
@@ -212,7 +222,23 @@ func (g *Generator) renderer(kind detect.Kind) Renderer {
 //     applies the original's case (see render.go). The mapping table still
 //     keys entries by the value as written, so each variant restores to
 //     exactly what it replaced.
+//
+// With WithAddressTags an address pseudonym and the address part of a
+// network pseudonym carry their tag.
 func (g *Generator) Pseudonym(kind detect.Kind, value string, attempt int) string {
+	out := g.pseudonym(kind, value, attempt)
+	if g.tags {
+		switch kind {
+		case detect.KindIPv4, detect.KindIPv6, detect.KindCIDR:
+			return g.tagged(kind, value, attempt, out)
+		}
+	}
+	return out
+}
+
+// pseudonym is Pseudonym without the tag; the address part of a network
+// pseudonym is rendered with it.
+func (g *Generator) pseudonym(kind detect.Kind, value string, attempt int) string {
 	switch kind {
 	case detect.KindEmail:
 		domain := value
@@ -233,18 +259,13 @@ func (g *Generator) Pseudonym(kind detect.Kind, value string, attempt int) strin
 			}
 		}
 		return buildCIDR(value, d, func(k detect.Kind, addr string) (netip.Addr, bool) {
-			a, err := netip.ParseAddr(g.Pseudonym(k, addr, 0))
+			a, err := netip.ParseAddr(g.pseudonym(k, addr, 0))
 			return a, err == nil
 		})
 	case detect.KindIPv4, detect.KindIPv6:
-		if len(g.networks) > 0 {
+		if len(g.networks) > 0 || g.tags {
 			if addr, err := netip.ParseAddr(value); err == nil && !addr.Is4In6() && addr.Is4() == (kind == detect.KindIPv4) {
-				d := g.Digest(kind, value, attempt)
-				base := cgnatAddr(d)
-				if addr.Is6() {
-					base = ulaAddr(d)
-				}
-				if out, ok := g.hostAddr(addr, base); ok {
+				if out, ok := g.addressFor(kind, value, addr, attempt); ok {
 					return out.String()
 				}
 			}
@@ -268,9 +289,12 @@ func (g *Generator) Digest(kind detect.Kind, value string, attempt int) []byte {
 	return m.Sum(nil)
 }
 
-// MaxLen returns the longest pseudonym any registered renderer can produce.
-// The stream holdback keeps at most MaxLen-1 bytes.
+// MaxLen returns the longest pseudonym any registered renderer can produce,
+// with the tag of an address when the generator renders tags.
 func (g *Generator) MaxLen() int {
+	if g.tags {
+		return g.maxLen + tagLen
+	}
 	return g.maxLen
 }
 
@@ -293,10 +317,12 @@ func CheckSecret(secret []byte) error {
 // hex shape also by its shape (ShapedSpans); a real address out of the
 // carrier-grade NAT range has the shape this reports and is replaced all the
 // same. The tests use it to check that every renderer knows its own output.
+// A tagged address counts by its address part.
 func (g *Generator) IsPseudonym(s string) bool {
 	if s == "" {
 		return false
 	}
+	s, _ = untagged(s)
 	if (SecretRenderer{}).Matches(s) {
 		return true
 	}

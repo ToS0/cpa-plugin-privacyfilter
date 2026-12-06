@@ -212,6 +212,13 @@ type privacyFilterConfig struct {
 	// the plugin's shared object. Entries from the file are appended to Terms
 	// at registration.
 	TermsFile string `yaml:"terms_file"`
+	// AddressTags switches pseudonymize mode to the address rule with tags:
+	// every address pseudonym carries a tag, the configured networks
+	// reserve their pseudonym networks, and the host bits inside one are
+	// permuted; see pseudo.Generator.WithAddressTags. Default false.
+	// Switching it changes every address pseudonym of a running
+	// conversation once.
+	AddressTags bool `yaml:"address_tags"`
 	// Patterns decodes the patterns block, see PatternFlags.
 	Patterns PatternFlags `yaml:"patterns"`
 	// Path decodes the path block, see PathConfig.

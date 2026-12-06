@@ -516,7 +516,7 @@ func (p *privacyFilterPlugin) runForwardBound(table *mapping.Table, body []byte)
 // generator builds the pseudonym generator of the conversation key, the
 // salt derived from the secret and the key.
 func (p *privacyFilterPlugin) generator(key string) (*pseudo.Generator, error) {
-	gen := pseudo.NewGenerator(p.secret, pseudo.DeriveSalt(p.secret, key), p.renderers).WithNetworks(p.networks)
+	gen := pseudo.NewGenerator(p.secret, pseudo.DeriveSalt(p.secret, key), p.renderers).WithNetworks(p.networks).WithAddressTags(p.cfg.AddressTags)
 	if gen == nil {
 		return nil, errors.New("privacyfilter: pseudonym generator unavailable")
 	}
@@ -524,8 +524,8 @@ func (p *privacyFilterPlugin) generator(key string) (*pseudo.Generator, error) {
 }
 
 // shapedSpans returns the spans of the tokens in the shape of a hex
-// pseudonym in decoded text, by the rule the return path counts unknown
-// tokens with, pseudo.ShapedSpans.
+// pseudonym or a tagged address pseudonym in decoded text, by the rule the
+// return path counts unknown tokens with, pseudo.ShapedSpans.
 func shapedSpans(text string) [][2]int {
 	return pseudo.ShapedSpans(text, false)
 }

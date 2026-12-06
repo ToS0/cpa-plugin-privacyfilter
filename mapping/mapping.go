@@ -120,6 +120,10 @@ type Table struct {
 	// because a letter or digit stood against them; see Glued.
 	gluedLeft  atomic.Uint64
 	gluedRight atomic.Uint64
+	// untagged counts, over the whole life of the table, the addresses the
+	// restore found written without the tag of the row they belong to; see
+	// Untagged.
+	untagged atomic.Uint64
 
 	// label names the conversation in log lines, see SetLabel. issued is
 	// told every pseudonym the table hands out, see SetIssued.
@@ -139,6 +143,17 @@ type Table struct {
 // gets, for a conversation with requests in parallel, the sum of them.
 func (t *Table) Glued() (left, right uint64) {
 	return t.gluedLeft.Load(), t.gluedRight.Load()
+}
+
+// Untagged returns how often the restore met the address part of a tagged
+// address pseudonym of the table standing alone, without its tag: the model
+// dropped the tag, and the address reaches the client as a pseudonym,
+// because without the tag it is no different from an address computed from
+// it. A network pseudonym written without its prefix length is not counted
+// here; it keeps its tag and counts as unknown. The count runs over the
+// life of the table, like Glued.
+func (t *Table) Untagged() uint64 {
+	return t.untagged.Load()
 }
 
 // SetLabel gives the table the short name its conversation carries in log
@@ -428,7 +443,7 @@ func (t *Table) Knows(value string) bool {
 		return true
 	}
 	if lower := strings.ToLower(value); lower != value {
-		if e, ok := t.byPseudonym[lower]; ok && upperCaseRestores(e.Kind) {
+		if e, ok := t.byPseudonym[lower]; ok && hexShaped(e) {
 			return true
 		}
 	}
@@ -721,7 +736,7 @@ func (r *restorer) current() *trie {
 // insert adds a row and its alias spellings to the trie.
 func (tr *trie) insert(e Entry) {
 	tr.insertSpelling(e, e.Pseudonym, false)
-	if upper := strings.ToUpper(e.Pseudonym); upper != e.Pseudonym && upperCaseRestores(e.Kind) {
+	if upper := strings.ToUpper(e.Pseudonym); upper != e.Pseudonym && hexShaped(e) {
 		// A model writes a token in upper case in a heading or a constant
 		// ("H-E2BA…", "02:E8:F5:…"); it means the same thing and comes
 		// back as the same original. Person pseudonyms are excluded: their
@@ -773,6 +788,14 @@ func upperCaseRestores(kind detect.Kind) bool {
 	return false
 }
 
+// hexShaped reports whether the pseudonym of e is restored in upper case as
+// well and counts as a hex shape: the kinds of upperCaseRestores, and an
+// IPv4 pseudonym with the tag of address_tags, whose hex digits mean the
+// same in either case.
+func hexShaped(e Entry) bool {
+	return upperCaseRestores(e.Kind) || e.Kind == detect.KindIPv4 && strings.IndexByte(e.Pseudonym, detect.AddressTagSep) >= 0
+}
+
 // insertSpelling adds one spelling of e.Pseudonym to the trie; the row's
 // original and pseudonym are the same for every spelling. An alias (upper
 // case, bare domain) never displaces a spelling that is already there: the
@@ -800,7 +823,7 @@ func (tr *trie) insertSpelling(e Entry, spelling string, alias bool) {
 	node.plain = e.Original
 	node.escaped = jsonEscape(e.Original)
 	node.pseudonym = e.Pseudonym
-	node.shaped = upperCaseRestores(e.Kind)
+	node.shaped = hexShaped(e)
 	tr.starts[spelling[0]] = true
 }
 
@@ -845,6 +868,9 @@ func (r *restorer) restore(text string, escaped bool, edge string, next bool) (s
 		if len(hits) == 0 || !(status == chainAlone || (status == chainAtEnd && !next)) {
 			if len(hits) > 0 && hits[0].shaped {
 				r.t.gluedRight.Add(1)
+			}
+			if len(hits) == 0 && tr.untaggedAt(text, i, next) {
+				r.t.untagged.Add(1)
 			}
 			i++
 			continue
@@ -954,6 +980,43 @@ func (tr *trie) shapedAt(text string, i int) bool {
 		}
 	}
 	return shaped
+}
+
+// untaggedAt reports whether text holds at i the address part of a tagged
+// address pseudonym of the table without its tag: the walk down the trie
+// stops where the separator would follow, and the text goes on with no
+// letter or digit and no further part of an address, a port behind an IPv4
+// address included. next says the rune behind text continues a word. The
+// restore asks it where it found no pseudonym, for the count of Untagged.
+func (tr *trie) untaggedAt(text string, i int, next bool) bool {
+	node := tr.root
+	j := i
+	for ; j < len(text); j++ {
+		child, ok := node.children[text[j]]
+		if !ok {
+			break
+		}
+		node = child
+	}
+	if node.children[detect.AddressTagSep] == nil {
+		return false
+	}
+	if j == len(text) {
+		return !next
+	}
+	if r, _ := utf8.DecodeRuneInString(text[j:]); isTokenRune(r) {
+		return false
+	}
+	v6 := strings.IndexByte(text[i:j], ':') >= 0
+	if j+1 < len(text) && hexDigit(text[j+1]) && (text[j] == '.' || v6 && text[j] == ':') {
+		return false
+	}
+	return true
+}
+
+// hexDigit reports whether c is a hex digit in either case.
+func hexDigit(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }
 
 // escapeLen is the length of a percent-escape, "%" and two hex digits.

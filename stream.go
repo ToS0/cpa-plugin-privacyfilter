@@ -74,6 +74,9 @@ type streamState struct {
 	table                 *mapping.Table
 	gluedLeft, gluedRight uint64
 	issued                *issuedLog
+	// untagged is the table's count of addresses without their tag when
+	// the stream began, see mapping.Table.Untagged.
+	untagged uint64
 	// req is the label of the request in the log line.
 	req string
 	// missing is set when no table exists for the request, so the miss is
@@ -135,12 +138,15 @@ func (s *streams) finish(requestID string, stream bool) map[string]int {
 		"restored": st.restored, "flushed": st.flushed,
 		"unknown": len(st.unknown), "unknown_hits": countHits(st.unknown),
 	}
+	var untagged uint64
 	if st.table != nil {
 		// The table counts over its whole life; the difference is this
 		// stream's, together with whatever ran beside it in the same
 		// conversation.
 		left, right := st.table.Glued()
 		fields["glued_left"], fields["glued_right"] = left-st.gluedLeft, right-st.gluedRight
+		untagged = st.table.Untagged() - st.untagged
+		fields["untagged"] = untagged
 	}
 	if len(st.unknown) > 0 {
 		describeUnknown(st.unknown, st.table, st.issued).add(fields)
@@ -154,6 +160,8 @@ func (s *streams) finish(requestID string, stream bool) map[string]int {
 		log.WithFields(fields).Info("privacyfilter: stream restored")
 	case len(st.unknown) > 0:
 		log.WithFields(fields).Info("privacyfilter: stream carried pseudonym shapes without a table row")
+	case untagged > 0:
+		log.WithFields(fields).Info("privacyfilter: stream carried address pseudonyms without their tag")
 	default:
 		if log.IsLevelEnabled(log.DebugLevel) {
 			log.WithFields(fields).Debug("privacyfilter: stream carried no pseudonym")
@@ -333,6 +341,7 @@ func (p *privacyFilterPlugin) newStreamState(requestID string) *streamState {
 		table: table, req: requestLabel(requestID),
 	}
 	st.gluedLeft, st.gluedRight = table.Glued()
+	st.untagged = table.Untagged()
 	if p.rt != nil {
 		st.issued = p.rt.issued
 	}

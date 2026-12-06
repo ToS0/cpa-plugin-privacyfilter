@@ -1,6 +1,7 @@
 package pseudo
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/rheodev/cpa-plugin-privacyfilter/detect"
@@ -15,9 +16,11 @@ import (
 // whatever still has this shape after the restore is a token the model
 // wrote in the plugin's shape without a table row behind it, an invented
 // name, a pseudonym recalled with slipped digits, or one of another
-// conversation quoted from a file. The address shapes are left out,
-// because real Tailscale and Docker values share them and would only add
-// noise. The result keeps duplicates; the caller counts.
+// conversation quoted from a file. A tagged address pseudonym counts as
+// well, an address of the marker ranges with the tag of WithAddressTags
+// behind it, a shape no real value has. The bare address shapes are left
+// out, because real Tailscale and Docker values share them and would only
+// add noise. The result keeps duplicates; the caller counts.
 func ShapedTokens(text string) []string {
 	spans := ShapedSpans(text, false)
 	if len(spans) == 0 {
@@ -38,6 +41,21 @@ func ShapedTokens(text string) []string {
 // by byte, as before, the letter n hid every such token from the count,
 // which is why the lines of a written file never showed in it.
 func ShapedSpans(text string, escaped bool) [][2]int {
+	out := hexSpans(text, escaped)
+	if strings.IndexByte(text, detect.AddressTagSep) < 0 {
+		return out
+	}
+	tagged := taggedSpans(text, escaped)
+	if len(tagged) == 0 {
+		return out
+	}
+	out = append(out, tagged...)
+	sort.Slice(out, func(i, j int) bool { return out[i][0] < out[j][0] })
+	return out
+}
+
+// hexSpans is ShapedSpans for the tokens with a prefix and hex digits.
+func hexSpans(text string, escaped bool) [][2]int {
 	var out [][2]int
 	for i := 0; i < len(text); i++ {
 		if !shapedBoundary(text, i, escaped) {
@@ -72,6 +90,15 @@ func ShapedSpans(text string, escaped bool) [][2]int {
 // much of what it delivered, so that a token a fragment boundary cut in two
 // is counted when its second half arrives.
 func ShapedTail(text string, escaped bool) int {
+	n := hexTail(text, escaped)
+	if t := taggedTail(text, escaped); t > n {
+		n = t
+	}
+	return n
+}
+
+// hexTail is ShapedTail for the tokens with a prefix and hex digits.
+func hexTail(text string, escaped bool) int {
 	longest := len(PrefixSecret) + HexSecret
 	if n := 2 + HexShort; n > longest {
 		longest = n

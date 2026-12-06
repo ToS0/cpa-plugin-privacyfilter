@@ -44,6 +44,9 @@ type Renderer interface {
 //	KindIPv4         100.{64..127}.x.y          (100.64.0.0/10, CGNAT)
 //	KindIPv6         fdff:5046:5346:...         (a fixed /48 inside fd00::/8, ULA)
 //	KindCIDR         address as above, prefix or mask kept
+//	                 with address_tags each of the three carries a tag,
+//	                 "~" and four hex digits, behind the address and in
+//	                 front of a prefix length; see WithAddressTags
 //	KindMAC          02:xx:xx:xx:xx:xx          (locally administered, unicast)
 //	KindHost         h-<12hex>
 //	KindDomain       d-<12hex>.invalid          (RFC 2606)
@@ -64,8 +67,8 @@ type Renderer interface {
 // that a reader, the model included, can tell a pseudonym from a real value.
 // The forward pass does not exclude by that marker: a value is left alone
 // because the conversation's table knows it (mapping.Table.Knows and
-// PseudonymSpans), and a token of one of the hex shapes also by its shape
-// alone (ShapedSpans). Matches feeds IsPseudonym, which the tests use to
+// PseudonymSpans), and a token of one of the hex shapes or a tagged
+// address also by its shape alone (ShapedSpans). Matches feeds IsPseudonym, which the tests use to
 // check that a renderer knows its own output. Two shapes share their space
 // with real values:
 //

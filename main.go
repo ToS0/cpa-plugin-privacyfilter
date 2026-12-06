@@ -109,8 +109,8 @@ func buildPlugin(configYAML []byte, pluginDir string, rt *runtimeState) (plugina
 	case p.blocked != nil:
 		log.Errorf("privacyfilter registered in blocking state, every request is answered with this error until the configuration is fixed and the proxy restarted: %v", p.blocked)
 	case cfg.IsPseudonymize():
-		log.Infof("privacyfilter registered: mode=%s, %d terms, patterns [%s], packyme=%t, paths=%t, secrets=%t, stream=%t, on_error=%s",
-			cfg.Mode(), p.termCount, enabledPatterns(cfg.Patterns), cfg.Packyme.Enabled, cfg.Path.Enabled, cfg.Secrets.Enabled, cfg.Restore.Stream, cfg.OnError)
+		log.Infof("privacyfilter registered: mode=%s, %d terms, patterns [%s], packyme=%t, paths=%t, secrets=%t, stream=%t, address_tags=%t, on_error=%s",
+			cfg.Mode(), p.termCount, enabledPatterns(cfg.Patterns), cfg.Packyme.Enabled, cfg.Path.Enabled, cfg.Secrets.Enabled, cfg.Restore.Stream, cfg.AddressTags, cfg.OnError)
 	default:
 		log.Infof("privacyfilter registered: mode=%s, the pseudonymize configuration is inactive", cfg.Mode())
 	}
@@ -177,6 +177,11 @@ func pluginMetadata() pluginapi.Metadata {
 				Name:        "terms_file",
 				Type:        pluginapi.ConfigFieldTypeString,
 				Description: "Optional file with further terms, one per line (<literal> [kind] [ignore_case], or a YAML flow entry like {regex: ..., kind: host}). A relative path resolves next to the plugin's shared object. cmd/termsgen writes this format.",
+			},
+			{
+				Name:        "address_tags",
+				Type:        pluginapi.ConfigFieldTypeBoolean,
+				Description: "Pseudonymize mode: every address pseudonym carries a tag, a tilde and four hex digits, and only the tagged spelling is restored, so an address the model computes from a pseudonym never comes back as another host. Configured networks reserve pseudonym networks of their own and permute their host numbers. Default false; switching it changes every address pseudonym once.",
 			},
 			{
 				Name:        "patterns",

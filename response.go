@@ -67,12 +67,14 @@ func (p *privacyFilterPlugin) InterceptResponse(ctx context.Context, req plugina
 	}
 
 	leftBefore, rightBefore := table.Glued()
+	untaggedBefore := table.Untagged()
 	out, restored, unknown, err := restoreResponseBody(req.Body, table, p.deny)
 	if err != nil {
 		log.Warnf("privacyfilter: response not restored, passing it through: %v", err)
 		return resp, nil
 	}
 	left, right := table.Glued()
+	untagged := table.Untagged() - untaggedBefore
 	fields := log.Fields{
 		"source_format": req.SourceFormat,
 		"session":       tableLabel(table),
@@ -84,6 +86,7 @@ func (p *privacyFilterPlugin) InterceptResponse(ctx context.Context, req plugina
 		"unknown_hits":  countHits(unknown),
 		"glued_left":    left - leftBefore,
 		"glued_right":   right - rightBefore,
+		"untagged":      untagged,
 	}
 	if len(unknown) > 0 {
 		var issued *issuedLog
@@ -104,6 +107,11 @@ func (p *privacyFilterPlugin) InterceptResponse(ctx context.Context, req plugina
 		// explains, an invented name or a pseudonym quoted from a file.
 		// They go to the client as they are; the restorer never guesses.
 		log.WithFields(fields).Info("privacyfilter: response carried pseudonym shapes without a table row")
+	case untagged > 0:
+		// The model wrote the address part of a tagged pseudonym without
+		// its tag. It goes to the client as it is, like an address the
+		// model computed; see mapping.Table.Untagged.
+		log.WithFields(fields).Info("privacyfilter: response carried address pseudonyms without their tag")
 	default:
 		// Nothing to say at Info: the table may be empty, or the model did
 		// not repeat any of the values. The body goes back as it came.
