@@ -64,6 +64,9 @@ Everything in this chapter belongs to `mode: pseudonymize`. With `mode: redact` 
 ## Observability
 - One log line per request and per response, without values: conversation and request as hash prefixes, replacements counted by kind and by place, values left standing, and tokens in pseudonym shape that came back without a table row, sorted by what the plugin knows about them. See [Log lines](README.md#log-lines).
 - An optional audit log in clear text for checking, created with mode 0600 and rotated once; an existing file with wider permissions is tightened at start.
+- [cpa-wiretap](https://github.com/ToS0/cpa-wiretap), a separate plugin and app, sits after this filter, records each request as the provider got it and shows it live by session, with the pseudonyms it recognises in colour. It switches the audit log on while it runs and lists from it which originals were replaced by which pseudonyms.
+
+![cpa-wiretap showing requests as the provider got them, with the pseudonyms of a Bash call in colour](https://raw.githubusercontent.com/ToS0/cpa-wiretap/main/docs/screenshot.png)
 
 
 ## Around the plugin

@@ -3,6 +3,10 @@
 [English](README.md) | 简体中文
 
 > **这是一个分支。** 它为原版插件增加了可还原的 `pseudonymize` 模式。相比原版新增了什么、什么情况下值得用，见 [FORK.zh-CN.md](FORK.zh-CN.md)；这些改动已作为 [pull request 7](https://github.com/rheodev/cpa-plugin-privacyfilter/pull/7) 提交给上游。
+>
+> 想看过滤器实际发出了什么，可以用 [cpa-wiretap](https://github.com/ToS0/cpa-wiretap)：它记录提供商实际收到的每个请求，按会话实时显示，并以颜色标出它能识别的假名。
+>
+> ![cpa-wiretap 显示提供商实际收到的请求，Bash 调用中的假名以颜色标出](https://raw.githubusercontent.com/ToS0/cpa-wiretap/main/docs/screenshot.png)
 
 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) 的隐私过滤插件。它位于编程助手与模型提供商之间，在请求离开你的机器之前把主机名、IP 地址、邮箱、人名和客户名、路径、序列号、账号之类的标识替换为透明的替身，再把真实值放回回答里。模型把替身当作真实的东西来用，管理系统、改配置、写工具调用，却始终不知道实际的名称和 ID。
 

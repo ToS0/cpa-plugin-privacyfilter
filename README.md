@@ -3,6 +3,10 @@
 English | [简体中文](README.zh-CN.md)
 
 > **This is a fork.** It adds a reversible `pseudonymize` mode to the original plugin. What it adds over the original and when it is worth using is in [FORK.md](FORK.md); the changes are offered upstream as [pull request 7](https://github.com/rheodev/cpa-plugin-privacyfilter/pull/7).
+>
+> To see what the filter actually sends, use [cpa-wiretap](https://github.com/ToS0/cpa-wiretap): it records each request as the provider got it and shows it live, by session, with the pseudonyms it recognises in colour.
+>
+> ![cpa-wiretap showing requests as the provider got them, with the pseudonyms of a Bash call in colour](https://raw.githubusercontent.com/ToS0/cpa-wiretap/main/docs/screenshot.png)
 
 A privacy filter plugin for [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI). It sits between your coding assistant and the model provider and replaces identifiers such as host names, IP addresses, e-mail addresses, the names of people and customers, paths, serial numbers and account numbers with transparent stand-ins before a request leaves your machine, then puts the real values back into the answer. The model works with the stand-ins as if they were the real thing, administers a system, edits a config, writes a tool call, without ever knowing the actual names and IDs.
 
