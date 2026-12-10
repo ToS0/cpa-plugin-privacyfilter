@@ -2,6 +2,8 @@
 
 English | [简体中文](README.zh-CN.md)
 
+> **This is a fork.** It adds a reversible `pseudonymize` mode to the original plugin. What it adds over the original and when it is worth using is in [FORK.md](FORK.md); the changes are offered upstream as [pull request 7](https://github.com/rheodev/cpa-plugin-privacyfilter/pull/7).
+
 A privacy filter plugin for [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI). It sits between your coding assistant and the model provider and replaces identifiers such as host names, IP addresses, e-mail addresses, the names of people and customers, paths, serial numbers and account numbers with transparent stand-ins before a request leaves your machine, then puts the real values back into the answer. The model works with the stand-ins as if they were the real thing, administers a system, edits a config, writes a tool call, without ever knowing the actual names and IDs.
 
 There are two modes. `redact` is the default and the original plugin: detected secrets, contact data and ID numbers become a label such as `[EMAIL]` or `[SECRET]`, one way. `pseudonymize` is the reason for this fork: your own values from a list, plus everything the detectors find, become stable pseudonyms of the same shape, and the answer is translated back, streamed or not. The modes do not compete in detection. Pseudonymize runs the original plugin's automatic detection as its last layer, after your list and the structural patterns, so everything `redact` would find is found here too. The difference is what happens to a hit: thrown away, or replaced by something the model can use and the client gets back as the original. This document is written for `pseudonymize`; `redact` is described under [Redact mode](#redact-mode).
